@@ -188,5 +188,7 @@ def box_prob(p: np.ndarray, box, pd: PageData) -> tuple[float, float]:
     R0, R1 = max(0, r0 - 2), min(H, r1 + 2)
     C0, C1 = max(0, c0 - 2), min(W, c1 + 2)
     outer = p[R0:R1, C0:C1]
-    ring = (outer.sum() - p[r0:r1, c0:c1].sum()) / max(1, outer.size - (r1 - r0) * (c1 - c0))
-    return inner, float(ring)
+    # float() before dividing: numpy 2 would keep float32 here (NEP 50),
+    # numpy 1 promoted to float64; this gives the same value under both.
+    ring = float(outer.sum() - p[r0:r1, c0:c1].sum()) / max(1, outer.size - (r1 - r0) * (c1 - c0))
+    return inner, ring

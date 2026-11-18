@@ -8,12 +8,12 @@ version = "0.1.0"
 description = "Find tables in PDFs and read their rows and columns from the PDF's own words and lines. No PyTorch, no GPU."
 readme = "PROJECT_BRIEF.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
-    "numpy>=1.24",
+    "numpy>=1.24",        # 1.26 and 2.x give the same tables
     "onnxruntime>=1.17",
     "lightgbm>=4.0",
-    "pypdfium2>=4.30",
+    "pypdfium2>=5",       # 4.x bundles an older pdfium: word boxes shift slightly
 ]
 classifiers = [
     "License :: OSI Approved :: MIT License",

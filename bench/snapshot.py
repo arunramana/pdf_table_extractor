@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import math
 import json
 import pickle
 import random
@@ -77,7 +78,7 @@ def record(args):
     print("ms per page: " + ", ".join(f"{k} {v:.1f}" for k, v in timing.items()))
 
 
-def _diff(a, b, path="", out=None, limit=20):
+def _diff(a, b, path="", out=None, limit=20, tol=0.0):
     out = [] if out is None else out
     if len(out) >= limit:
         return out
@@ -86,13 +87,16 @@ def _diff(a, b, path="", out=None, limit=20):
             out.append(f"{path}: length {len(a)} != {len(b)}")
             return out
         for i, (x, y) in enumerate(zip(a, b)):
-            _diff(x, y, f"{path}[{i}]", out, limit)
+            _diff(x, y, f"{path}[{i}]", out, limit, tol)
     elif isinstance(a, dict) and isinstance(b, dict):
         for k in sorted(set(a) | set(b), key=str):
             if k not in a or k not in b:
                 out.append(f"{path}.{k}: only in {'after' if k not in a else 'before'}")
             else:
-                _diff(a[k], b[k], f"{path}.{k}", out, limit)
+                _diff(a[k], b[k], f"{path}.{k}", out, limit, tol)
+    elif tol and isinstance(a, float) and isinstance(b, float):
+        if not math.isclose(a, b, rel_tol=tol, abs_tol=tol):
+            out.append(f"{path}: {a!r} != {b!r} (beyond tol {tol})")
     elif a != b:
         out.append(f"{path}: {a!r:.80} != {b!r:.80}")
     return out
@@ -101,7 +105,7 @@ def _diff(a, b, path="", out=None, limit=20):
 def compare(args):
     with open(args.before, "rb") as fa, open(args.after, "rb") as fb:
         A, B = pickle.load(fa), pickle.load(fb)
-    diffs = _diff(A["records"], B["records"], "records")
+    diffs = _diff(A["records"], B["records"], "records", tol=args.tol)
     ta, tb = A["ms_per_page"], B["ms_per_page"]
     print("stage      before ms  after ms  change")
     for k in ta:
@@ -110,7 +114,8 @@ def compare(args):
         print(f"\nOUTPUTS DIFFER ({len(diffs)}+ differences), first ones:")
         print("\n".join(diffs))
         sys.exit(1)
-    print(f"\nIdentical outputs on all {len(A['records'])} pages.")
+    same = "Identical" if not args.tol else f"Equal within {args.tol:g}:"
+    print(f"\n{same} outputs on all {len(A['records'])} pages.")
 
 
 def main():
@@ -123,6 +128,8 @@ def main():
     c = sub.add_parser("compare")
     c.add_argument("before")
     c.add_argument("after")
+    c.add_argument("--tol", type=float, default=0.0,
+                   help="compare floats within this relative/absolute tolerance (default: exact)")
     a = ap.parse_args()
     record(a) if a.cmd == "record" else compare(a)
 
