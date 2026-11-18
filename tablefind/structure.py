@@ -1,5 +1,8 @@
 """Rows and columns: turn a found table box into a grid of cells (HTML).
 
+By default the column gaps and row breaks are chosen by small learned models
+(structure_learned.py). The rules below are the fallback (method="rules").
+
 Works from the PDF's own words and drawn lines, like the rest of tablefind.
 
 Columns
@@ -28,10 +31,7 @@ Cells
 from __future__ import annotations
 
 import html as _html
-from statistics import median
 
-from .align import _clean_line, signatures
-from .layout import text_lines
 from .loader import PageData, Word
 
 
@@ -196,26 +196,35 @@ def _rows(lines, sigs, hrules, lh, ncols, seps):
     return rows
 
 
-def structure(pd: PageData, box) -> list[list[tuple[str, int]]]:
-    """Grid of (text, colspan) per row."""
-    words = _words_in(pd, box)
-    if not words:
+def structure(pd: PageData, box, method: str = "learned") -> list[list[tuple[str, int]]]:
+    """Grid of (text, colspan) per row.
+
+    method="learned" (default) lets two small LightGBM models choose the column
+    gaps and row breaks (structure_learned.py); method="rules" uses the
+    hand-written rules below. "learned" falls back to "rules" if the model
+    files or LightGBM are missing.
+    """
+    from . import structure_learned as L
+    P = L.prep(pd, box)
+    if P is None:
         return []
-    lh = median(w.bottom - w.top for w in words) or 10.0
-    lines = [_clean_line(_drop_spaced_leaders(ln)) for ln in text_lines(words)]
-    lines = [ln for ln in lines if ln]
-    if not lines:
-        return []
-    sigs = signatures(lines, lh)
-    vrules, hrules = _rules_in(pd, box, lh)
-    seps, _ = _column_separators(sigs, box, lh, vrules)
+    lines, sigs, lh = P["lines"], P["sigs"], P["lh"]
+    if method == "learned" and L.models() is not None:
+        seps, rows = L.layout(P)
+    else:
+        seps, _ = _column_separators(sigs, box, lh, P["vr"])
+        rows = _rows(lines, sigs, P["hr"], lh, len(seps) + 1, seps)
+    return _grid(lines, sigs, seps, rows)
+
+
+def _grid(lines, sigs, seps, rows):
     ncols = len(seps) + 1
 
     def col_of(x):
         return sum(1 for s in seps if x > s)
 
     grid = []
-    for row in _rows(lines, sigs, hrules, lh, ncols, seps):
+    for row in rows:
         slots: dict[int, list] = {}
         spans: dict[int, int] = {}
         for k in row:
@@ -254,5 +263,5 @@ def to_html(grid) -> str:
     return "".join(parts)
 
 
-def table_html(pd: PageData, box) -> str:
-    return to_html(structure(pd, box))
+def table_html(pd: PageData, box, method: str = "learned") -> str:
+    return to_html(structure(pd, box, method))
