@@ -8,7 +8,7 @@ Pages with no tables should be included too (they measure false alarms).
 
 Usage:
     python bench/run_bench.py extract manifest.jsonl --out results/ \
-        --methods rules_v1 graph pdfplumber pymupdf --workers 8
+        --methods align align_nn nn pdfplumber pymupdf --workers 8
     python bench/run_bench.py score results/
 """
 
@@ -32,11 +32,10 @@ sys.path.insert(0, str(HERE.parent))
 from tablefind.geometry import iou  # noqa: E402
 from tablefind.pipeline import nms  # noqa: E402
 
-# Score cut-off each method uses to say "this is a table".
-THRESH = {"rules_v1": 0.35}
-DEFAULT_OURS = 0.5      # graph*, align*, and their _lgbm versions
-RESCORED = ("graph", "graph_plumber", "align", "align_plumber", "align_nn")
-OURS = ("graph", "align", "nn")
+# Score cut-off our methods use to say "this is a table" (baselines: none).
+DEFAULT_OURS = 0.5      # align*, nn, and their _lgbm versions
+RESCORED = ("align", "align_plumber", "align_nn")
+OURS = ("align", "nn")
 
 
 def page_key(r):
@@ -52,7 +51,7 @@ def _run_doc(pdf: str, pages: list[int], methods: list[str], slow: set[int]):
     out = []
     # Open each library's handle up front (not timed): opening a file is a
     # one-off per document, and we want per-page costs.
-    if any(m in methods for m in ("rules_v1", "graph_plumber", "align_plumber", "pdfplumber")):
+    if any(m in methods for m in ("align_plumber", "pdfplumber")):
         docs.plumber.pages
     docs.pdfium
     if "pymupdf" in methods:
@@ -244,7 +243,7 @@ def score(args):
                 continue
             row = {"dataset": ds, "method": m, "pages": len(pages),
                    "tables": sum(len(r["gt"]) for r in pages)}
-            thr = THRESH.get(m, DEFAULT_OURS if m.split("_")[0] in OURS else 0.0)
+            thr = DEFAULT_OURS if m.split("_")[0] in OURS else 0.0
             for t in (0.5, 0.8):
                 tp = npred = 0
                 ours = m.split("_")[0] in OURS
@@ -309,7 +308,7 @@ def main():
     e.add_argument("manifest")
     e.add_argument("--out", default="results")
     e.add_argument("--methods", nargs="+",
-                   default=["rules_v1", "graph", "graph_plumber", "pdfplumber", "pymupdf",
+                   default=["align", "align_nn", "nn", "pdfplumber", "pymupdf",
                             "camelot_lattice", "camelot_stream"])
     e.add_argument("--workers", type=int, default=os.cpu_count())
     e.add_argument("--limit", type=int, default=0, help="random subset of pages")
