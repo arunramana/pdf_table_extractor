@@ -1,0 +1,20 @@
+train 3920 pages, val 311 pages (32 groups)
+params 118305
+epoch 1: loss 0.9736  val pixel-F1 0.9349  142s
+epoch 2: loss 0.6944  val pixel-F1 0.9443  146s
+epoch 3: loss 0.3562  val pixel-F1 0.8777  142s
+epoch 4: loss 0.1998  val pixel-F1 0.9277  147s
+epoch 5: loss 0.1576  val pixel-F1 0.9538  139s
+epoch 6: loss 0.1316  val pixel-F1 0.9557  139s
+epoch 7: loss 0.1191  val pixel-F1 0.9687  142s
+epoch 8: loss 0.1100  val pixel-F1 0.9712  140s
+epoch 9: loss 0.0979  val pixel-F1 0.9672  143s
+epoch 10: loss 0.0874  val pixel-F1 0.9733  143s
+epoch 11: loss 0.0831  val pixel-F1 0.9722  141s
+epoch 12: loss 0.0742  val pixel-F1 0.9665  141s
+epoch 13: loss 0.0712  val pixel-F1 0.9731  139s
+epoch 14: loss 0.0673  val pixel-F1 0.9740  142s
+epoch 15: loss 0.0662  val pixel-F1 0.9739  142s
+/mnt/project-files/pdf_table_extractor/train/train_nn.py:180: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(model, dummy, args.onnx, input_names=["layout"], output_names=["logit"],
+best val pixel-F1 0.9740; exported net_v1.onnx

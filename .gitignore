@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# Benchmark data (3.6 GB, downloaded separately; see data/README.md)
+data/*
+!data/README.md
+!data/dev_groups.json
+
+# Bench run outputs: keep the write-ups, not the raw dumps
+results/*/
+results/*.log
+train_cache/
+
+# Script output
+out/
