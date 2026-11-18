@@ -1,4 +1,4 @@
-"""Small geometry helpers shared by every guesser and the benchmark.
+"""Small geometry helpers shared by the table finder and the benchmark.
 
 All boxes are (x0, top, x1, bottom) in PDF points with the origin at the
 top-left of the page, the same convention pdfplumber uses.
@@ -50,11 +50,6 @@ def overlap_small(a: Sequence[float], b: Sequence[float]) -> float:
 def near(a: Sequence[float], b: Sequence[float], gap: float) -> bool:
     return not (a[2] + gap < b[0] or b[2] + gap < a[0] or
                 a[3] + gap < b[1] or b[3] + gap < a[1])
-
-
-def pad(b: Sequence[float], p: float, w: float, h: float) -> BoxT:
-    return (max(0.0, b[0] - p), max(0.0, b[1] - p),
-            min(w, b[2] + p), min(h, b[3] + p))
 
 
 class UnionFind:
@@ -125,24 +120,4 @@ def connect_near(boxes: Sequence[Sequence[float]], gap: float,
                 seen.add(key)
                 if uf.find(i) != uf.find(j) and near(bi, boxes[j], gap):
                     uf.union(i, j)
-    return uf.groups()
-
-
-def merge_overlapping(boxes: Sequence[Sequence[float]], thresh: float = 0.5) -> list[list[int]]:
-    """Group boxes whose overlap (over the smaller box) exceeds `thresh`.
-
-    Sweep over boxes sorted by x0; only boxes whose x-ranges overlap are
-    compared. Returns index groups.
-    """
-    n = len(boxes)
-    uf = UnionFind(n)
-    order = sorted(range(n), key=lambda i: boxes[i][0])
-    active: list[int] = []
-    for i in order:
-        b = boxes[i]
-        active = [j for j in active if boxes[j][2] > b[0]]
-        for j in active:
-            if overlap_small(b, boxes[j]) > thresh:
-                uf.union(i, j)
-        active.append(i)
     return uf.groups()

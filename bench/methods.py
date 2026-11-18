@@ -18,14 +18,6 @@ sys.path.insert(0, str(ROOT))
 warnings.filterwarnings("ignore")
 
 
-def _plumber_offset(page):
-    """pdfplumber reports coordinates relative to the cropbox in some cases;
-    return the shift that maps them back to MediaBox top-left."""
-    mb = page.mediabox if hasattr(page, "mediabox") else page.bbox
-    bb = page.bbox
-    return (bb[0] - mb[0], bb[1] - mb[1])
-
-
 class Docs:
     """Lazily opens the same PDF in each library only when a method needs it."""
 
@@ -77,45 +69,6 @@ def _shift(docs: "Docs", i: int, preds):
 
 
 # ----------------------------------------------------------------- ours
-def m_rules_v1(docs: Docs, i: int):
-    from guess_table import guess_tables
-    page = docs.plumber.pages[i]
-    out = []
-    for c in guess_tables(page, i + 1):
-        b = c.box
-        out.append(((b.x0, b.top, b.x1, b.bottom), c.score))
-    return _shift(docs, i, out)
-
-
-def m_graph(docs: Docs, i: int, extra: dict):
-    """Graph guesser on the fast pdfium loader. Also returns the candidates'
-    features (for LightGBM) and the load/guess time split."""
-    from tablefind.loader import load_pdfium
-    from tablefind.graph import guess, feature_row
-    t0 = time.perf_counter()
-    pd = load_pdfium(docs.pdfium, i)
-    t1 = time.perf_counter()
-    cands = guess(pd)
-    t2 = time.perf_counter()
-    extra["graph_load_ms"] = (t1 - t0) * 1000
-    extra["graph_guess_ms"] = (t2 - t1) * 1000
-    extra["graph_cands"] = [(c.box, c.score, feature_row(c)) for c in cands]
-    extra["page_size"] = (pd.width, pd.height)
-    extra["n_words"] = len(pd.words)
-    return [(c.box, c.score) for c in cands]
-
-
-def m_graph_plumber(docs: Docs, i: int, extra: dict):
-    """Same graph guesser on the slow pdfplumber loader, to split algorithm
-    speed from parser speed."""
-    from tablefind.loader import load_pdfplumber
-    from tablefind.graph import guess, feature_row
-    pd = load_pdfplumber(docs.plumber.pages[i])
-    cands = guess(pd)
-    extra["graph_plumber_cands"] = _shift(docs, i, [(c.box, c.score, feature_row(c)) for c in cands])
-    return _shift(docs, i, [(c.box, c.score) for c in cands])
-
-
 def _align(docs: Docs, i: int, extra: dict, reader: str, name: str):
     from tablefind.loader import load_pdfium, load_pdfplumber
     from tablefind.align import guess, feature_row
@@ -216,12 +169,9 @@ def m_camelot_stream(docs, i):
 
 
 # Methods that take the per-page record and store candidates + features there.
-WITH_EXTRA = {"graph", "graph_plumber", "align", "align_plumber", "nn", "align_nn"}
+WITH_EXTRA = {"align", "align_plumber", "nn", "align_nn"}
 
 METHODS = {
-    "rules_v1": m_rules_v1,
-    "graph": m_graph,
-    "graph_plumber": m_graph_plumber,
     "align": m_align,
     "align_plumber": m_align_plumber,
     "nn": m_nn,
