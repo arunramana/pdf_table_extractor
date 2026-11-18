@@ -131,6 +131,7 @@ def _run_doc(pdf, pages, methods):
 
 
 def extract(args):
+    from run_bench import page_key
     with open(args.manifest, encoding="utf-8") as fh:
         rows = [json.loads(l) for l in fh if l.strip()]
     if args.datasets:
@@ -156,6 +157,7 @@ def extract(args):
         rec["dataset"], rec["group"] = g["dataset"], g.get("group", rec["pdf"])
         rec["gt"] = [tuple(b) for b in g["tables"]]
         rec["gt_html"] = g["html"]
+    results.sort(key=page_key)
     Path(args.out).mkdir(parents=True, exist_ok=True)
     with open(Path(args.out) / "raw.pkl", "wb") as fh:
         pickle.dump({"results": results, "wall_s": time.perf_counter() - t0,
@@ -189,11 +191,11 @@ def _select_ours(r, m, scored):
 def score(args):
     from scipy.optimize import linear_sum_assignment
     import numpy as np
-    from run_bench import add_lgbm
+    from run_bench import add_lgbm, page_key
 
     with open(Path(args.results) / "raw.pkl", "rb") as fh:
         data = pickle.load(fh)
-    all_results = data["results"]
+    all_results = sorted(data["results"], key=page_key)
     dev = set()
     if args.dev_groups:
         with open(args.dev_groups, encoding="utf-8") as fh:

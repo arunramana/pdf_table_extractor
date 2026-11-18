@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "tablefind"
 version = "0.1.0"
 description = "Find tables in PDFs and read their rows and columns from the PDF's own words and lines. No PyTorch, no GPU."
-readme = "PROJECT_BRIEF.md"
+readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [

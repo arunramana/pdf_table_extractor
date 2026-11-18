@@ -39,6 +39,12 @@ RESCORED = ("graph", "graph_plumber", "align", "align_plumber", "align_nn")
 OURS = ("graph", "align", "nn")
 
 
+def page_key(r):
+    """Stable order for results. Workers finish in any order, and the LightGBM
+    rescorer's bagging depends on row order, so scores must not."""
+    return (r["dataset"], Path(r["pdf"]).name, r["page"])
+
+
 # ----------------------------------------------------------------- extract
 def _run_doc(pdf: str, pages: list[int], methods: list[str], slow: set[int]):
     from methods import Docs, METHODS, WITH_EXTRA
@@ -117,6 +123,7 @@ def extract(args):
         rec["dataset"] = g["dataset"]
         rec["group"] = g.get("group", rec["pdf"])
         rec["gt"] = [tuple(b) for b in g["tables"]]
+    results.sort(key=page_key)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "raw.pkl", "wb") as fh:
@@ -210,7 +217,7 @@ def add_lgbm(results, base: str, seed=0, folds=5):
 def score(args):
     with open(Path(args.results) / "raw.pkl", "rb") as fh:
         data = pickle.load(fh)
-    results = data["results"]
+    results = sorted(data["results"], key=page_key)
     if args.exclude_groups:
         with open(args.exclude_groups, encoding="utf-8") as fh:
             dev = set(json.load(fh))
