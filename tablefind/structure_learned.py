@@ -34,8 +34,36 @@ def prep(pd, box):
     if not lines:
         return None
     sigs = signatures(lines, lh)
+    n = len(lines)
+    lines, sigs, cut_top = _trim(lines, sigs)
+    if not lines:
+        return None
     vr, hr = _rules_in(pd, box, lh)
-    return dict(words=words, lh=lh, lines=lines, sigs=sigs, vr=vr, hr=hr, box=box)
+    return dict(words=words, lh=lh, lines=lines, sigs=sigs, vr=vr, hr=hr, box=box,
+                trimmed=(cut_top > 0, cut_top + len(lines) < n))
+
+
+CAPTION_RE = re.compile(r"^(table|tab\.|figure|fig\.|exhibit|chart)\s*[\dIVX]", re.I)
+NOTE_RE = re.compile(r"^(sources?|notes?|n\.b\.|\*+|[†‡§¹²³⁴⁵]|\(?[a-z0-9]\)|[a-z0-9]\))\s*[:.]?\s", re.I)
+
+
+def _prose(text: str) -> bool:
+    """A sentence rather than a cell: several words ending like a sentence."""
+    return len(text.split()) >= 6 and text.rstrip()[-1:] in ".:;"
+
+
+def _trim(lines, sigs):
+    """Drop a caption or a sentence of body text caught at the top of the box,
+    and footnotes or sources at the bottom: one-cell lines that do not belong
+    to the grid."""
+    def text(k):
+        return " ".join(w.text for w in lines[k])
+    a, z = 0, len(lines)
+    while z - a > 2 and len(sigs[a]) == 1 and (CAPTION_RE.match(text(a)) or _prose(text(a))):
+        a += 1
+    while z - a > 2 and len(sigs[z - 1]) == 1 and (NOTE_RE.match(text(z - 1)) or _prose(text(z - 1))):
+        z -= 1
+    return lines[a:z], sigs[a:z], a
 
 
 ROW_FEATS = ['gap_lh', 'gap_rel_med', 'gap_rel_prev', 'gap_rel_next', 'rule_between', 'rule_w',
@@ -49,58 +77,63 @@ COL_FEATS = ['width_lh', 'cover_multi', 'cover_all', 'n_multi', 'left_edge_al', 
 NUMRE = re.compile(r'^[\$€£(]*[-–+]?[\d.,]+%?\)?$')
 
 
+def _runs(mask):
+    """(start, end) of each run of True in a 1-d bool array."""
+    import numpy as np
+    d = np.diff(np.concatenate(([0], mask.astype(np.int8), [0])))
+    return zip(np.flatnonzero(d == 1).tolist(), np.flatnonzero(d == -1).tolist())
+
+
 def gutter_cands(P):
-    """Candidate column gaps: (x0, x1, feats)."""
+    """Candidate column gaps: (x0, x1, feats). Gaps are the runs of x where few
+    multi-cell lines have text, taken at several tolerance levels."""
+    import numpy as np
     sigs, box, lh = P['sigs'], P['box'], P['lh']
     x0, _, x1, _ = box
     step = 0.5
     n = int((x1 - x0) / step) + 2
     multi = [c for c in sigs if len(c) >= 2]
     nm = max(1, len(multi))
-    cov_m = [0] * n; cov_a = [0] * n
-    for cells in sigs:
-        for c in cells:
-            a = max(0, int((c.x0 - x0) / step)); z = min(n, int((c.x1 - x0) / step) + 1)
-            for i in range(a, z):
-                cov_a[i] += 1
-                if len(cells) >= 2:
-                    cov_m[i] += 1
+    nl = len(sigs)
+    cells = [c for cs in sigs for c in cs]
+    li_of = np.array([k for k, cs in enumerate(sigs) for _ in cs])
+    cx0 = np.array([c.x0 for c in cells]); cx1 = np.array([c.x1 for c in cells])
+    num = np.array([c.numeric for c in cells], dtype=float)
+    is_m = np.array([len(sigs[k]) >= 2 for k in li_of])
+    a = np.clip(((cx0 - x0) / step).astype(int), 0, n)
+    z = np.clip(((cx1 - x0) / step).astype(int) + 1, 0, n)
+    da = np.zeros(n + 1); np.add.at(da, a, 1); np.add.at(da, z, -1)
+    dm = np.zeros(n + 1); np.add.at(dm, a[is_m], 1); np.add.at(dm, z[is_m], -1)
+    cov_a = np.cumsum(da)[:n]; cov_m = np.cumsum(dm)[:n]
     out = {}
     levels = [0, 1, 2, max(3, int(0.1 * nm)), int(0.2 * nm), int(0.35 * nm)]
     for li, t in enumerate(levels):
-        i = 0
-        while i < n:
-            if cov_m[i] <= t:
-                j = i
-                while j < n and cov_m[j] <= t:
-                    j += 1
-                if i > 0 and j < n and (j - i) * step >= 1.0:
-                    key = (i, j)
-                    if key not in out:
-                        out[key] = li
-                i = j
-            else:
-                i += 1
-    cands = []
+        for i, j in _runs(cov_m <= t):
+            if i > 0 and j < n and (j - i) * step >= 1.0 and (i, j) not in out:
+                out[i, j] = li
+    if not out:
+        return []
     widths = [(j - i) * step for (i, j) in out]
-    medw = median(widths) if widths else 1
-    allcells = [c for cells in sigs for c in cells]
+    medw = median(widths)
     order = sorted(out, key=lambda k: -(k[1] - k[0]))
     rank = {k: r for r, k in enumerate(order)}
+    vr = np.array(P['vr']) if P['vr'] else None
+    cands = []
     for (i, j), li in out.items():
         gx0, gx1 = x0 + i * step, x0 + j * step
-        cm = max(cov_m[i:j]); ca = max(cov_a[i:j])
-        left = [c for c in allcells if gx0 - 3 * lh < c.x1 <= gx0 + 0.6]
-        right = [c for c in allcells if gx1 - 0.6 <= c.x0 < gx1 + 3 * lh]
-        lal = sum(1 for c in left if abs(c.x1 - gx0) < 1.5) / max(1, len(sigs))
-        ral = sum(1 for c in right if abs(c.x0 - gx1) < 1.5) / max(1, len(sigs))
-        vr = any(gx0 - 1 <= v <= gx1 + 1 for v in P['vr'])
-        lf = sum(1 for cells in sigs if any(gx0 - 6 * lh < c.x1 <= gx0 + 0.6 for c in cells)) / len(sigs)
-        rf = sum(1 for cells in sigs if any(gx1 - 0.6 <= c.x0 < gx1 + 6 * lh for c in cells)) / len(sigs)
-        f = [(gx1 - gx0) / lh, cm / nm, ca / len(sigs), len(multi), lal, ral,
-             sum(c.numeric for c in left) / max(1, len(left)), sum(c.numeric for c in right) / max(1, len(right)),
-             float(vr), (gx0 - x0) / max(1, x1 - x0), ((gx0 + gx1) / 2 - x0) / max(1, x1 - x0), li, rank[(i, j)],
-             len(out), ca, lf, rf, (gx1 - gx0) / max(0.5, medw)]
+        cm = cov_m[i:j].max(); ca = cov_a[i:j].max()
+        lm = (cx1 > gx0 - 3 * lh) & (cx1 <= gx0 + 0.6)
+        rmask = (cx0 >= gx1 - 0.6) & (cx0 < gx1 + 3 * lh)
+        nlft, nrgt = int(lm.sum()), int(rmask.sum())
+        lal = int((lm & (np.abs(cx1 - gx0) < 1.5)).sum()) / max(1, nl)
+        ral = int((rmask & (np.abs(cx0 - gx1) < 1.5)).sum()) / max(1, nl)
+        hasv = bool(vr is not None and ((vr >= gx0 - 1) & (vr <= gx1 + 1)).any())
+        lf = len(np.unique(li_of[(cx1 > gx0 - 6 * lh) & (cx1 <= gx0 + 0.6)])) / nl
+        rf = len(np.unique(li_of[(cx0 >= gx1 - 0.6) & (cx0 < gx1 + 6 * lh)])) / nl
+        f = [(gx1 - gx0) / lh, cm / nm, ca / nl, len(multi), lal, ral,
+             float(num[lm].sum()) / max(1, nlft), float(num[rmask].sum()) / max(1, nrgt),
+             float(hasv), (gx0 - x0) / max(1, x1 - x0), ((gx0 + gx1) / 2 - x0) / max(1, x1 - x0), li, rank[i, j],
+             len(out), float(ca), lf, rf, (gx1 - gx0) / max(0.5, medw)]
         cands.append((gx0, gx1, f))
     return cands
 

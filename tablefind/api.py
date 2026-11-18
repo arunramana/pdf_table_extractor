@@ -23,7 +23,7 @@ import pypdfium2 as pdfium
 from .loader import PageData, load_pdfium
 from .nn import TableNet
 from .pipeline import hybrid_candidates, select
-from .structure import structure, to_html
+from .structure import read_table, to_html
 
 RESCORER_PATH = Path(__file__).with_name("rescorer_lgbm.txt")
 METHODS = ("hybrid", "nn")
@@ -36,8 +36,9 @@ class Table:
     page: int                                   # 1-based page number
     box: tuple[float, float, float, float]     # (x0, top, x1, bottom), points
     score: float                                # 0..1, how sure we are
-    cells: list[list[tuple[str, int]]] = field(repr=False, default_factory=list)
-    """Grid of rows; each cell is (text, colspan)."""
+    cells: list[list[tuple[str, int, int]]] = field(repr=False, default_factory=list)
+    """Grid of rows; each cell is (text, colspan, rowspan). As in HTML, a cell
+    covered by a rowspan from the row above is not repeated in its own row."""
 
     @property
     def html(self) -> str:
@@ -45,14 +46,23 @@ class Table:
 
     @property
     def rows(self) -> list[list[str]]:
-        """Plain grid of strings; a spanning cell's text sits in its first
-        column and the columns it covers are empty."""
-        out = []
-        for row in self.cells:
+        """Plain grid of strings; a spanning cell's text sits in its top-left
+        position and the positions it covers are empty."""
+        out: list[list[str]] = []
+        taken: dict[tuple[int, int], bool] = {}
+        for ri, row in enumerate(self.cells):
             r: list[str] = []
-            for text, span in row:
+            for text, span, rspan in row:
+                while taken.get((ri, len(r))):
+                    r.append("")
+                c0 = len(r)
                 r.append(text)
                 r.extend([""] * (span - 1))
+                for dr in range(1, rspan):
+                    for dc in range(span):
+                        taken[ri + dr, c0 + dc] = True
+            while taken.get((ri, len(r))):
+                r.append("")
             out.append(r)
         return out
 
@@ -78,6 +88,8 @@ class TableFinder:
                     f"{RESCORER_PATH.name} is missing; reinstall tablefind or use method='nn'")
             import lightgbm as lgb
             self._rescorer = lgb.Booster(model_file=str(RESCORER_PATH))
+        from . import structure_learned
+        structure_learned.models()  # load once here, not inside the first table
 
     def find_on_page(self, pd: PageData) -> list[tuple[tuple, float]]:
         """Final (box, score) pairs on one loaded page, best first."""
@@ -106,7 +118,8 @@ class TableFinder:
                     raise IndexError(f"page {pno} out of range 1..{len(doc)}")
                 pd = load_pdfium(doc, pno - 1)
                 for box, score in self.find_on_page(pd):
-                    out.append(Table(pno, tuple(box), score, structure(pd, box)))
+                    tbox, grid = read_table(pd, box)
+                    out.append(Table(pno, tuple(tbox), score, grid))
             return out
         finally:
             if own:
