@@ -131,7 +131,8 @@ def _run_doc(pdf, pages, methods):
 
 
 def extract(args):
-    rows = [json.loads(l) for l in open(args.manifest, encoding="utf-8") if l.strip()]
+    with open(args.manifest, encoding="utf-8") as fh:
+        rows = [json.loads(l) for l in fh if l.strip()]
     if args.datasets:
         rows = [r for r in rows if r["dataset"] in args.datasets]
     if args.limit:
@@ -181,15 +182,8 @@ def _pair_scores(job):
 
 def _select_ours(r, m, scored):
     """Our final tables: rescored candidates, NMS, score >= 0.5. Returns indexes."""
-    from run_bench import nms
-    preds = scored if scored is not None else r["pred"][m]
-    keep_boxes = {tuple(b) for b, s in nms(preds) if s >= 0.5}
-    out, seen = [], set()
-    for k, (b, s) in enumerate(preds):
-        if tuple(b) in keep_boxes and tuple(b) not in seen:
-            seen.add(tuple(b))
-            out.append(k)
-    return out
+    from tablefind.pipeline import select
+    return select(scored if scored is not None else r["pred"][m])
 
 
 def score(args):
@@ -197,9 +191,13 @@ def score(args):
     import numpy as np
     from run_bench import add_lgbm
 
-    data = pickle.load(open(Path(args.results) / "raw.pkl", "rb"))
+    with open(Path(args.results) / "raw.pkl", "rb") as fh:
+        data = pickle.load(fh)
     all_results = data["results"]
-    dev = set(json.load(open(args.dev_groups))) if args.dev_groups else set()
+    dev = set()
+    if args.dev_groups:
+        with open(args.dev_groups, encoding="utf-8") as fh:
+            dev = set(json.load(fh))
     views = {"all_pages": all_results,
              "no_dev": [r for r in all_results if r["group"] not in dev]}
     methods = list(data["methods"])
@@ -273,7 +271,7 @@ def score(args):
             if s:
                 tm[m]["struct_ms_per_table_mean"] = sum(s) / len(s)
     report["timing"] = tm
-    Path(args.results, "struct_scores.json").write_text(json.dumps(report, indent=2))
+    Path(args.results, "struct_scores.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     md = to_markdown(report)
     Path(args.results, "struct_scores.md").write_text(md, encoding="utf-8")
     print(md)

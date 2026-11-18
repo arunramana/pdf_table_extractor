@@ -70,7 +70,9 @@ def _voc_html(root: Path, row, base: Path):
 
 def _fin_index(path: Path):
     idx = defaultdict(list)
-    for line in open(path, encoding="utf-8"):
+    with open(path, encoding="utf-8") as fh:
+        lines = fh.readlines()
+    for line in lines:
         r = json.loads(line)
         stem = r["filename"].replace("/", "_").replace(".pdf", "")
         toks = r["html"]["structure"]["tokens"]
@@ -109,8 +111,8 @@ def main():
     fin = base / "fintabnet" / "gt_fintabnet_original_test.jsonl"
     fidx = _fin_index(fin) if fin.exists() else {}
     n = hit = 0
-    with open(a.out, "w", encoding="utf-8") as fh:
-        for line in open(a.manifest, encoding="utf-8"):
+    with open(a.manifest, encoding="utf-8") as fin, open(a.out, "w", encoding="utf-8") as fh:
+        for line in fin:
             row = json.loads(line)
             ds = row["dataset"]
             if ds in ("icdar", "brgm"):

@@ -37,7 +37,8 @@ def main():
         InputFormat.PDF: PdfFormatOption(pipeline_options=opts)})
 
     raw_path = Path(args.results) / "raw.pkl"
-    data = pickle.load(open(raw_path, "rb"))
+    with open(raw_path, "rb") as fh:
+        data = pickle.load(fh)
     results = data["results"]
     pages = [(r["pdf"], r["page"]) for r in results]
     random.Random(2).shuffle(pages)
@@ -75,7 +76,8 @@ def main():
         if key in preds:
             r["pred"]["docling"] = preds[key]
             r["ms"]["docling"] = ms[key]
-    pickle.dump(data, open(raw_path, "wb"))
+    with open(raw_path, "wb") as fh:
+        pickle.dump(data, fh)
     print(f"added Docling predictions for {len(preds)} pages")
 
 

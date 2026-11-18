@@ -45,7 +45,9 @@ def cache(args):
     rows = []
     for m in args.manifests:
         base = Path(m).resolve().parent
-        for line in open(m, encoding="utf-8"):
+        with open(m, encoding="utf-8") as fh:
+            lines = fh.readlines()
+        for line in lines:
             if line.strip():
                 r = json.loads(line)
                 p = base / r["pdf"]

@@ -1,0 +1,9 @@
+# Benchmark: baselines and the paper's scoring code (bench/).
+-r requirements.txt
+pdfplumber==0.11.10
+pdfminer.six==20260107
+pymupdf==2.1
+camelot-py==2.0.0
+opencv-python-headless==4.9.0.80
+scipy==1.15.1
+table-recognition-metric==0.0.6

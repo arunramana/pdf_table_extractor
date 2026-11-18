@@ -1,0 +1,3 @@
+# Retraining the table net (train/train_nn.py). Not needed to use tablefind.
+-r requirements.txt
+torch==2.6.0

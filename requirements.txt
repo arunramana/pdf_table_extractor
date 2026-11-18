@@ -1,9 +1,8 @@
-pdfplumber>=0.11
-pypdfium2>=4.30
-lightgbm>=4.0
-numpy
-onnxruntime>=1.17
-# benchmark baselines only
-pymupdf
-camelot-py
-opencv-python-headless
+# Runtime: what `import tablefind` needs. Pinned to the versions the
+# benchmark in results/ was run with (Windows 11, Python 3.12).
+# Looser ranges for library users are in pyproject.toml.
+numpy==1.26.4
+onnxruntime==1.25.1
+lightgbm==4.7.0
+pypdfium2==5.15.2
+pillow==13.0.0          # only for --render (PNG crops of found tables)

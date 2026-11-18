@@ -30,6 +30,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 
 from tablefind.geometry import iou  # noqa: E402
+from tablefind.pipeline import nms  # noqa: E402
 
 # Score cut-off each method uses to say "this is a table".
 THRESH = {"rules_v1": 0.35}
@@ -77,9 +78,11 @@ def _run_doc(pdf: str, pages: list[int], methods: list[str], slow: set[int]):
 
 
 def extract(args):
-    rows = [json.loads(l) for l in open(args.manifest, encoding="utf-8") if l.strip()]
+    with open(args.manifest, encoding="utf-8") as fh:
+        rows = [json.loads(l) for l in fh if l.strip()]
     if args.exclude_groups:
-        dev = set(json.load(open(args.exclude_groups)))
+        with open(args.exclude_groups, encoding="utf-8") as fh:
+            dev = set(json.load(fh))
         n0 = len(rows)
         rows = [r for r in rows if r.get("group") not in dev]
         print(f"left out {n0 - len(rows)} dev pages")
@@ -123,17 +126,6 @@ def extract(args):
 
 
 # ------------------------------------------------------------------- score
-def nms(preds, thr=0.5):
-    """Keep the best-scored box among boxes that mostly overlap. Applied the
-    same way to every one of our methods (baselines never overlap)."""
-    from tablefind.geometry import overlap_small
-    kept = []
-    for b, s in sorted(preds, key=lambda x: -x[1]):
-        if all(overlap_small(b, k) <= thr for k, _ in kept):
-            kept.append((b, s))
-    return kept
-
-
 def match(preds, gts, thr):
     """Greedy one-to-one matching by IoU. Returns true positives."""
     pairs = sorted(((iou(p, g), i, j) for i, p in enumerate(preds)
@@ -148,6 +140,14 @@ def match(preds, gts, thr):
         used_g.add(j)
         tp += 1
     return tp
+
+
+# LightGBM settings for every rescorer (benchmark folds and the shipped model).
+LGBM_PARAMS = dict(objective="binary", learning_rate=0.05, num_leaves=31,
+                   min_data_in_leaf=10, feature_fraction=0.9, bagging_fraction=0.8,
+                   bagging_freq=1, verbose=-1, seed=0,
+                   deterministic=True, num_threads=1)
+LGBM_ROUNDS = 300
 
 
 def add_lgbm(results, base: str, seed=0, folds=5):
@@ -177,10 +177,7 @@ def add_lgbm(results, base: str, seed=0, folds=5):
     X, y = np.array(X), np.array(y)
     f = np.array([fold_of[results[ri].get("group", results[ri]["pdf"])] for ri, _ in where])
     prob = np.zeros(len(y))
-    params = dict(objective="binary", learning_rate=0.05, num_leaves=31,
-                  min_data_in_leaf=10, feature_fraction=0.9, bagging_fraction=0.8,
-                  bagging_freq=1, verbose=-1, seed=seed,
-                  deterministic=True, num_threads=1)
+    params = dict(LGBM_PARAMS, seed=seed)
     for k in range(folds):
         tr, te = f != k, f == k
         if te.sum() == 0:
@@ -188,7 +185,7 @@ def add_lgbm(results, base: str, seed=0, folds=5):
         if len(set(y[tr])) < 2:
             prob[te] = float(y[tr][0])
             continue
-        model = lgb.train(params, lgb.Dataset(X[tr], y[tr]), num_boost_round=300)
+        model = lgb.train(params, lgb.Dataset(X[tr], y[tr]), num_boost_round=LGBM_ROUNDS)
         prob[te] = model.predict(X[te])
     name = f"{base}_lgbm"
     for r in results:
@@ -199,7 +196,7 @@ def add_lgbm(results, base: str, seed=0, folds=5):
         r = results[ri]
         r["pred"][name].append((r[key][ci][0], float(p)))
     # A final model on all data, to ship and to time.
-    model = lgb.train(params, lgb.Dataset(X, y), num_boost_round=300)
+    model = lgb.train(params, lgb.Dataset(X, y), num_boost_round=LGBM_ROUNDS)
     t = time.perf_counter()
     model.predict(X)
     per_cand_ms = (time.perf_counter() - t) * 1000 / len(X)
@@ -211,10 +208,12 @@ def add_lgbm(results, base: str, seed=0, folds=5):
 
 
 def score(args):
-    data = pickle.load(open(Path(args.results) / "raw.pkl", "rb"))
+    with open(Path(args.results) / "raw.pkl", "rb") as fh:
+        data = pickle.load(fh)
     results = data["results"]
     if args.exclude_groups:
-        dev = set(json.load(open(args.exclude_groups)))
+        with open(args.exclude_groups, encoding="utf-8") as fh:
+            dev = set(json.load(fh))
         results = [r for r in results if r.get("group") not in dev]
     lg_info = {}
     for base in RESCORED:
@@ -271,7 +270,7 @@ def score(args):
     summary = {"rows": rows, "time_split": split, "lgbm": lg_info,
                "wall_s": data["wall_s"], "workers": data["workers"],
                "pages": len(results)}
-    Path(args.results, "scores.json").write_text(json.dumps(summary, indent=2))
+    Path(args.results, "scores.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     md = to_markdown(summary)
     Path(args.results, "scores.md").write_text(md, encoding="utf-8")
     print(md)

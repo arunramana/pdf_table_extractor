@@ -161,21 +161,11 @@ def m_align_nn(docs, i, extra):
     by the alignment features plus what the net thinks of that box. The
     LightGBM rescorer (align_nn_lgbm) picks among them."""
     from tablefind.loader import load_pdfium
-    from tablefind.align import guess, feature_row, FEATURES
-    from tablefind.nn import box_prob
+    from tablefind.pipeline import hybrid_candidates
     t0 = time.perf_counter()
     pd = load_pdfium(docs.pdfium, i)
     t1 = time.perf_counter()
-    net = _net()
-    p = net.prob(pd)
-    cands = guess(pd)
-    out = []
-    for c in cands:
-        inner, ring = box_prob(p, c.box, pd)
-        out.append((c.box, 0.5 * c.score + 0.5 * inner, feature_row(c) + [0.0, inner, ring, 0.0]))
-    for b, s in net.boxes(pd, p=p)[0]:
-        inner, ring = box_prob(p, b, pd)
-        out.append((b, s, [0.0] * len(FEATURES) + [1.0, inner, ring, s]))
+    out = hybrid_candidates(pd, _net())
     extra["align_nn_load_ms"] = (t1 - t0) * 1000
     extra["align_nn_guess_ms"] = (time.perf_counter() - t1) * 1000
     extra["align_nn_cands"] = out

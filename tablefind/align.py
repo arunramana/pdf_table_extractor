@@ -28,9 +28,9 @@ import re
 from dataclasses import dataclass, field
 from statistics import median
 
-from .geometry import UnionFind, merge_overlapping, union_all, area
-from .graph import (CAPTION_RE, Cand, FEATURES as GRAPH_FEATURES, _describe,
-                    ruled_groups, split_cells, text_lines)
+from .geometry import UnionFind, area, iou, overlap_small, union_all
+from .layout import (CAPTION_RE, Cand, FEATURES as LAYOUT_FEATURES, describe,
+                     ruled_groups, split_cells, text_lines)
 from .loader import PageData, Word
 
 LEADER_RE = re.compile(r"^[.…·_\-\s]{3,}$")
@@ -418,7 +418,7 @@ def _grow_header(box, sigs, lines_top, lines_bot, lo: int, lh: float, hsegs=()):
     return (x0, top, x1, bot), added
 
 
-FEATURES = GRAPH_FEATURES + ["mdl_saving", "mdl_ratio", "mdl_free", "n_columns",
+FEATURES = LAYOUT_FEATURES + ["mdl_saving", "mdl_ratio", "mdl_free", "n_columns",
                              "num_cell_frac", "header_lines", "mdl_text", "mdl_rules"]
 
 
@@ -459,13 +459,12 @@ def guess(pd: PageData) -> list[Cand]:
                 c.feats[k] = max(c.feats.get(k, v), v)
         merged.append(c)
 
-    # Features shared with the graph guesser (uses the same cell splitter so
-    # numbers are comparable across methods).
+    # Layout features (tablefind.layout), computed with the plain gap splitter.
     cells_by_line = split_cells(lines, col_gap=1.2 * lh)
     captions = [union_all((w.x0, w.top, w.x1, w.bottom) for w in ln)
                 for ln in lines if CAPTION_RE.match(" ".join(w.text for w in ln[:3]))]
     for c in merged:
-        _describe(c, pd, lines_top, cells_by_line, lh, captions)
+        describe(c, pd, lines_top, cells_by_line, lh, captions)
         if "mdl_saving" not in c.feats:
             # ruled-only region: score its text with the same MDL yardstick
             lo = next((i for i, t in enumerate(lines_top) if t >= c.box[1] - 1), len(lines))
@@ -519,7 +518,6 @@ def _merge_groups(boxes):
     contains a small one (a section frame around a table) stays separate."""
     n = len(boxes)
     uf = UnionFind(n)
-    from .geometry import iou, overlap_small
     for i in range(n):
         for j in range(i + 1, n):
             a, b = boxes[i], boxes[j]

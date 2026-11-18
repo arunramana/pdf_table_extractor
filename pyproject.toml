@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tablefind"
+version = "0.1.0"
+description = "Find tables in PDFs and read their rows and columns from the PDF's own words and lines. No PyTorch, no GPU."
+readme = "PROJECT_BRIEF.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.24",
+    "onnxruntime>=1.17",
+    "lightgbm>=4.0",
+    "pypdfium2>=4.30",
+]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Text Processing",
+]
+
+[project.optional-dependencies]
+render = ["pillow>=9"]
+bench = [
+    "pdfplumber>=0.11",
+    "pymupdf>=1.24",
+    "camelot-py>=0.11",
+    "opencv-python-headless>=4.8",
+    "scipy>=1.10",
+    "table-recognition-metric==0.0.6",
+]
+train = ["torch>=2.1"]
+
+[project.scripts]
+tablefind = "tablefind.__main__:main"
+
+[tool.setuptools]
+packages = ["tablefind"]
+
+[tool.setuptools.package-data]
+tablefind = ["table_net.onnx", "rescorer_lgbm.txt"]

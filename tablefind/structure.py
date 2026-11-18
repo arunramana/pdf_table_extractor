@@ -31,7 +31,7 @@ import html as _html
 from statistics import median
 
 from .align import _clean_line, signatures
-from .graph import text_lines
+from .layout import text_lines
 from .loader import PageData, Word
 
 
