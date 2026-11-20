@@ -10,8 +10,9 @@ It answers two questions with one value per pixel:
   * for each x: is this the whitespace between two columns?
   * for each y: is this the whitespace between two rows?
 
-Trained on PubTables-1M's training split (train/train_structure_net.py),
-which is kept apart from the benchmark. The rest of the table step (cells,
+Trained on PubTables-1M's training split, then fine-tuned on a mix of
+PubTables-1M and FinTabNet's training split (train/train_structure_net.py);
+both are kept apart from the benchmark. The rest of the table step (cells,
 spans, HTML) is shared with the other methods in structure.py.
 """
 
@@ -133,7 +134,8 @@ def layout_blend(P, w=0.5, thr=0.5):
     when the weighted mean of the two models' probabilities is >= thr.
     Column candidates are LightGBM's whitespace gaps; the net scores each by
     its highest "between columns" value inside the gap. w=0.5 was chosen on
-    the dev pages only (results/structure_net_2026-11-20.md)."""
+    the dev pages only (results/structure_net_2026-11-20.md, re-checked
+    after fine-tuning in results/structure_net_ft_2026-11-20.md)."""
     from . import structure_learned as L
     x0, t, x1, b = P["box"]
     lines, lh = P["lines"], P["lh"]

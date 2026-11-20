@@ -2,7 +2,10 @@
 users only need onnxruntime.
 
     python train/prep_pubtables.py ...            # PubTables-1M -> shards
-    python train/train_structure_net.py SHARD_DIR --epochs 4 --onnx tablefind/structure_net.onnx
+    python train/train_structure_net.py SHARD_DIR --epochs 1 --ckpt full.pt
+    # fine-tune on PubTables + FinTabNet (train/prep_fintabnet.py), as shipped:
+    python train/train_structure_net.py SHARD_DIR --init full.pt --fin FIN_DIR/fintabnet_train_000.pkl \
+        --fin-repeat 6 --limit 60000 --epochs 1 --lr 5e-4 --keep-last --onnx tablefind/structure_net.onnx
 
 The net draws each table's words on a small canvas (structure_net.rasterize)
 and predicts, per canvas row, "between two table rows" and, per canvas
@@ -245,15 +248,27 @@ def main():
     ap.add_argument("--ckpt", default="structure_net.pt")
     ap.add_argument("--onnx", default=str(ROOT / "tablefind" / "structure_net.onnx"))
     ap.add_argument("--eval-every", type=int, default=2000)
+    ap.add_argument("--init", help="checkpoint to start from (fine-tuning)")
+    ap.add_argument("--fin", help="FinTabNet shard from train/prep_fintabnet.py to mix in")
+    ap.add_argument("--fin-repeat", type=int, default=1)
+    ap.add_argument("--keep-last", action="store_true",
+                    help="export the last checkpoint, not the best on PubTables val")
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
     torch.manual_seed(0)
     rng = random.Random(0)
     nrng = np.random.default_rng(0)
     train = load(a.shards, "train", a.limit)
+    if a.fin:  # fine-tuning mix: FinTabNet training tables, repeated
+        with open(a.fin, "rb") as f:
+            fin = [t for t in pickle.load(f) if len(t["boxes"]) >= 2 and t["lh"] > 0]
+        print(f"FinTabNet {len(fin)} tables x {a.fin_repeat}", flush=True)
+        train = train + fin * a.fin_repeat
     val = load(a.shards, "val", a.val)
     print(f"train {len(train)} tables, val {len(val)}", flush=True)
     model = StructNet(a.ch)
+    if a.init:  # start from a trained net (fine-tuning)
+        model.load_state_dict(torch.load(a.init))
     print("params", sum(p.numel() for p in model.parameters()), flush=True)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     steps = int(a.epochs * len(train) / a.bs)
@@ -297,7 +312,7 @@ def main():
                 v = validate(model, val)
                 score = v["rows"] + v["cols"]
                 print(f"  val rows-F1 {v['rows']:.4f} cols-F1 {v['cols']:.4f} exact {v['exact']:.3f}", flush=True)
-                if score > best:
+                if score > best or a.keep_last:
                     best = score
                     torch.save(model.state_dict(), a.ckpt)
             if step >= steps:
