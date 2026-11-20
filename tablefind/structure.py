@@ -196,28 +196,43 @@ def _rows(lines, sigs, hrules, lh, ncols, seps):
     return rows
 
 
-def structure(pd: PageData, box, method: str = "learned") -> list[list[tuple[str, int]]]:
-    """Grid of (text, colspan) per row.
+def read_table(pd: PageData, box, method: str = "learned"):
+    """(box, grid). The box is trimmed when a caption above or a footnote
+    below was caught inside it; the grid is rows of (text, colspan, rowspan).
 
-    method="learned" (default) lets two small LightGBM models choose the column
-    gaps and row breaks (structure_learned.py); method="rules" uses the
-    hand-written rules below. "learned" falls back to "rules" if the model
+    Like HTML, a cell that a rowspan from above already covers is left out of
+    its row. method="learned" (default) lets two small LightGBM models choose
+    the column gaps and row breaks (structure_learned.py); method="rules" uses
+    the hand-written rules below. "learned" falls back to "rules" if the model
     files or LightGBM are missing.
     """
     from . import structure_learned as L
     P = L.prep(pd, box)
     if P is None:
-        return []
+        return tuple(box), []
     lines, sigs, lh = P["lines"], P["sigs"], P["lh"]
     if method == "learned" and L.models() is not None:
         seps, rows = L.layout(P)
     else:
         seps, _ = _column_separators(sigs, box, lh, P["vr"])
         rows = _rows(lines, sigs, P["hr"], lh, len(seps) + 1, seps)
-    return _grid(lines, sigs, seps, rows)
+    grid = _grid(lines, sigs, seps, rows)
+    grid = _apply_rowspans(grid, _ruled_rowspans(pd, box, lines, rows, seps, lh))
+    x0, t, x1, b = box
+    if P["trimmed"][0]:
+        t = max(t, min(w.top for w in lines[0]) - 1.0)
+    if P["trimmed"][1]:
+        b = min(b, max(w.bottom for w in lines[-1]) + 1.0)
+    return (x0, t, x1, b), grid
+
+
+def structure(pd: PageData, box, method: str = "learned") -> list[list[tuple[str, int, int]]]:
+    """Grid of rows; each cell is (text, colspan, rowspan). See read_table."""
+    return read_table(pd, box, method)[1]
 
 
 def _grid(lines, sigs, seps, rows):
+    """Rows of (start column, text, colspan)."""
     ncols = len(seps) + 1
 
     def col_of(x):
@@ -242,21 +257,84 @@ def _grid(lines, sigs, seps, rows):
                 for cc in range(col + 1, col + span):
                     if cc in slots:
                         slots[col].extend(slots.pop(cc))
-                out.append((" ".join(slots[col]), span))
+                out.append((col, " ".join(slots[col]), span))
                 col += span
             else:
-                out.append(("", 1))
+                out.append((col, "", 1))
                 col += 1
         grid.append(out)
     return grid
+
+
+def _ruled_rowspans(pd: PageData, box, lines, rows, seps, lh) -> set[tuple[int, int]]:
+    """Cells (row, column) that continue the cell above them: in a ruled table,
+    the rule between two rows runs under the other columns but not this one."""
+    if len(rows) < 2:
+        return set()
+    x0, t, x1, b = box
+    edges = [x0] + list(seps) + [x1]
+    cols = list(zip(edges, edges[1:]))
+    segs = [s for s in pd.hsegs if t - 3 <= s[1] <= b + 3 and s[2] > x0 and s[0] < x1]
+    # only drawn grids: column borders must be drawn too (financial tables
+    # underline number columns only, which is not a row span)
+    vxs = {round(v[0]) for v in pd.vsegs if x0 + lh < v[0] < x1 - lh and v[1] < b and v[3] > t}
+    if not segs or len(vxs) < max(1, 0.5 * len(seps)):
+        return set()
+    tops = [min(w.top for k in r for w in lines[k]) for r in rows]
+    bots = [max(w.bottom for k in r for w in lines[k]) for r in rows]
+    out = set()
+    for r in range(len(rows) - 1):
+        lo, hi = bots[r] - 1, tops[r + 1] + 1
+        if hi <= lo:
+            continue
+        inside = [s for s in segs if lo <= s[1] <= hi]
+        if not inside:
+            continue
+        covered = []
+        for a, z in cols:
+            covered.append(any(min(s[2], z) - max(s[0], a) > 0.5 * (z - a) for s in inside))
+        if sum(covered) >= max(1, 0.5 * len(cols)) and not all(covered):
+            out |= {(r + 1, c) for c, cov in enumerate(covered) if not cov}
+    return out
+
+
+def _apply_rowspans(grid, merge) -> list[list[tuple[str, int, int]]]:
+    """Fold each cell in `merge` into the cell above it (same start column and
+    width), growing that cell's rowspan. Returns (text, colspan, rowspan) rows."""
+    cells = [[[c, text, span, 1] for c, text, span in row] for row in grid]
+    owner = {}  # (row, start col) -> the cell that now covers it
+    for r, row in enumerate(cells):
+        for cell in row:
+            owner[r, cell[0]] = cell
+    dropped = set()
+    for r, row in enumerate(cells):
+        for cell in row:
+            c = cell[0]
+            if (r, c) not in merge:
+                continue
+            above = owner.get((r - 1, c))
+            if above is None or above[2] != cell[2]:
+                continue
+            # a label spans rows; numbers do not (shaded rows can look like
+            # partial rules, so be strict)
+            if not above[1] or any(ch.isdigit() for ch in above[1] + cell[1]):
+                continue
+            if cell[1]:
+                above[1] = (above[1] + " " + cell[1]).strip()
+            above[3] += 1
+            owner[r, c] = above
+            dropped.add(id(cell))
+    return [[(cell[1], cell[2], cell[3]) for cell in row if id(cell) not in dropped] for row in cells]
 
 
 def to_html(grid) -> str:
     parts = ["<table>"]
     for row in grid:
         parts.append("<tr>")
-        for text, span in row:
-            attr = f' colspan="{span}"' if span > 1 else ""
+        for cell in row:
+            text, span = cell[0], cell[1]
+            rs = cell[2] if len(cell) > 2 else 1
+            attr = (f' colspan="{span}"' if span > 1 else "") + (f' rowspan="{rs}"' if rs > 1 else "")
             parts.append(f"<td{attr}>{_html.escape(text)}</td>")
         parts.append("</tr>")
     parts.append("</table>")

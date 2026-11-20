@@ -89,11 +89,13 @@ def s_camelot_lattice(docs, i):
 def _run_doc(pdf, pages, methods):
     from methods import Docs, m_align_nn, m_nn
     from tablefind.loader import load_pdfium
-    from tablefind.structure import table_html
+    from tablefind.structure import read_table, to_html
     docs = Docs(pdf)
     if "pdfplumber" in methods:
         docs.plumber.pages
     docs.pdfium
+    from tablefind import structure_learned
+    structure_learned.models()  # one-off load per worker, not timed
     if "pymupdf" in methods:
         docs.mupdf
     fn = {"pdfplumber": s_pdfplumber, "pymupdf": s_pymupdf, "camelot_lattice": s_camelot_lattice}
@@ -114,7 +116,10 @@ def _run_doc(pdf, pages, methods):
                         t1 = time.perf_counter()
                         pd = load_pdfium(docs.pdfium, p - 1)
                         t2 = time.perf_counter()
-                        rec["html"][m] = [table_html(pd, b) for b, _ in cands]
+                        read = [read_table(pd, b) for b, _ in cands]
+                        # boxes trimmed of captions / footnotes the table step dropped
+                        rec["pred"][m] = [(tuple(nb), s) for (nb, _), (_, s) in zip(read, cands)]
+                        rec["html"][m] = [to_html(g) for _, g in read]
                         n = max(1, len(cands))
                         rec[f"{m}_struct_ms_per_table"] = (time.perf_counter() - t2) * 1000 / n
                         t += t2 - t1  # do not charge the second page read
@@ -272,6 +277,7 @@ def score(args):
             s = [r[f"{m}_struct_ms_per_table"] for r in g if f"{m}_struct_ms_per_table" in r]
             if s:
                 tm[m]["struct_ms_per_table_mean"] = sum(s) / len(s)
+                tm[m]["struct_ms_per_table_median"] = sorted(s)[len(s) // 2]
     report["timing"] = tm
     Path(args.results, "struct_scores.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     md = to_markdown(report)
@@ -299,7 +305,8 @@ def to_markdown(rep):
                    f"| {r['grits_con']:.3f} | {r['teds']:.3f} |")
     out.append("\n### Time per page (1 core per worker)\n")
     for m, t in rep["timing"].items():
-        extra = (f", rows and columns {t['struct_ms_per_table_mean']:.1f} ms per candidate"
+        extra = (f", rows and columns {t['struct_ms_per_table_median']:.1f} ms per candidate (median; "
+                 f"mean {t['struct_ms_per_table_mean']:.1f})"
                  if "struct_ms_per_table_mean" in t else "")
         out.append(f"* {m}: median {t['ms_median']:.0f} ms, mean {t['ms_mean']:.0f} ms{extra}")
     return "\n".join(out)

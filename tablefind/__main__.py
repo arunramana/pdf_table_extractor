@@ -57,7 +57,7 @@ def main(argv=None) -> int:
             count[t.page] = count.get(t.page, 0) + 1
             stem = f"{args.pdf.stem}_p{t.page}_t{count[t.page]}"
             rows = len(t.cells)
-            cols = max((sum(s for _, s in r) for r in t.cells), default=0)
+            cols = max((len(r) for r in t.rows), default=0)
             print(f"page {t.page}: table {count[t.page]} score={t.score:.2f} {rows}x{cols} "
                   f"box=({', '.join(f'{v:.1f}' for v in t.box)})")
             rec = {"page": t.page, "box": list(t.box), "score": t.score, "rows": t.rows}
