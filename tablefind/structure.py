@@ -1,7 +1,9 @@
 """Rows and columns: turn a found table box into a grid of cells (HTML).
 
-By default the column gaps and row breaks are chosen by small learned models
-(structure_learned.py). The rules below are the fallback (method="rules").
+By default the column gaps and row breaks are chosen by two learned models
+voting together: a small net trained on PubTables-1M (structure_net.py) and
+two LightGBM models trained on FinTabNet (structure_learned.py). The rules
+below are the fallback (method="rules").
 
 Works from the PDF's own words and drawn lines, like the rest of tablefind.
 
@@ -196,24 +198,33 @@ def _rows(lines, sigs, hrules, lh, ncols, seps):
     return rows
 
 
-def read_table(pd: PageData, box, method: str = "learned"):
+def read_table(pd: PageData, box, method: str = "blend"):
     """(box, grid). The box is trimmed when a caption above or a footnote
     below was caught inside it; the grid is rows of (text, colspan, rowspan).
 
     Like HTML, a cell that a rowspan from above already covers is left out of
-    its row. method="learned" (default) lets two small LightGBM models choose
-    the column gaps and row breaks (structure_learned.py); method="rules" uses
+    its row. method="blend" (default) keeps a column gap or row break when the
+    mean of the net's and LightGBM's probabilities is at least 0.5;
+    method="net" uses the net alone (structure_net.py), method="learned" the
+    two LightGBM models alone (structure_learned.py), and method="rules" uses
     the hand-written rules below. "learned" falls back to "rules" if the model
-    files or LightGBM are missing.
+    files or LightGBM are missing; "blend" and "net" fall back to "learned"
+    if the net or onnxruntime is missing.
     """
     from . import structure_learned as L
     P = L.prep(pd, box)
     if P is None:
         return tuple(box), []
     lines, sigs, lh = P["lines"], P["sigs"], P["lh"]
+    if method in ("blend", "net"):
+        from . import structure_net as N
+        if N.session() is None or L.models() is None:
+            method = "learned"
+        else:
+            seps, rows = N.layout_blend(P) if method == "blend" else N.layout(P)
     if method == "learned" and L.models() is not None:
         seps, rows = L.layout(P)
-    else:
+    elif method not in ("blend", "net"):
         seps, _ = _column_separators(sigs, box, lh, P["vr"])
         rows = _rows(lines, sigs, P["hr"], lh, len(seps) + 1, seps)
     grid = _grid(lines, sigs, seps, rows)
@@ -226,7 +237,7 @@ def read_table(pd: PageData, box, method: str = "learned"):
     return (x0, t, x1, b), grid
 
 
-def structure(pd: PageData, box, method: str = "learned") -> list[list[tuple[str, int, int]]]:
+def structure(pd: PageData, box, method: str = "blend") -> list[list[tuple[str, int, int]]]:
     """Grid of rows; each cell is (text, colspan, rowspan). See read_table."""
     return read_table(pd, box, method)[1]
 
@@ -341,5 +352,5 @@ def to_html(grid) -> str:
     return "".join(parts)
 
 
-def table_html(pd: PageData, box, method: str = "learned") -> str:
+def table_html(pd: PageData, box, method: str = "blend") -> str:
     return to_html(structure(pd, box, method))

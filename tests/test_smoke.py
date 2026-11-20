@@ -60,3 +60,17 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+def test_structure_methods():
+    """Every rows-and-columns method reads the sample table the same way."""
+    import pypdfium2 as pdfium
+    from tablefind.loader import load_pdfium
+    from tablefind.structure import read_table
+    t = find_tables(SAMPLE, pages=[1])[0]
+    d = pdfium.PdfDocument(str(SAMPLE))
+    pd = load_pdfium(d, 0)
+    for m in ("blend", "net", "learned", "rules"):
+        _, grid = read_table(pd, t.box, m)
+        assert len(grid) == 6 and all(sum(c[1] for c in r) == 5 for r in grid), m
+    d.close()

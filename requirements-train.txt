@@ -1,3 +1,4 @@
-# Retraining the table net (train/train_nn.py). Not needed to use tablefind.
+# Retraining the table net (train/train_nn.py) and the rows-and-columns net
+# (train/train_structure_net.py; PyTorch 2.15 was used). Not needed to use tablefind.
 -r requirements.txt
 torch==2.6.0
