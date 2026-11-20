@@ -3,6 +3,10 @@
     python bench/run_structure.py extract data/manifest_struct.jsonl --out results/struct --workers 14
     python bench/run_structure.py score results/struct --dev-groups data/dev_groups.json
 
+The rows-and-columns method is set with TABLEFIND_STRUCT (blend, net,
+learned or rules; default blend). `score --dev-only` scores the dev pages
+alone, for choosing settings without looking at the benchmark pages.
+
 Every method returns, for each table it finds, a box and the table as HTML.
 Scoring follows soricm/table-extraction-benchmark exactly (code in
 bench/paper_metrics, unchanged):
@@ -96,6 +100,8 @@ def _run_doc(pdf, pages, methods):
     docs.pdfium
     from tablefind import structure_learned
     structure_learned.models()  # one-off load per worker, not timed
+    from tablefind import structure_net
+    structure_net.session()  # one-off load per worker, not timed
     if "pymupdf" in methods:
         docs.mupdf
     fn = {"pdfplumber": s_pdfplumber, "pymupdf": s_pymupdf, "camelot_lattice": s_camelot_lattice}
@@ -116,7 +122,7 @@ def _run_doc(pdf, pages, methods):
                         t1 = time.perf_counter()
                         pd = load_pdfium(docs.pdfium, p - 1)
                         t2 = time.perf_counter()
-                        read = [read_table(pd, b) for b, _ in cands]
+                        read = [read_table(pd, b, os.environ.get("TABLEFIND_STRUCT", "blend")) for b, _ in cands]
                         # boxes trimmed of captions / footnotes the table step dropped
                         rec["pred"][m] = [(tuple(nb), s) for (nb, _), (_, s) in zip(read, cands)]
                         rec["html"][m] = [to_html(g) for _, g in read]
@@ -207,6 +213,9 @@ def score(args):
             dev = set(json.load(fh))
     views = {"all_pages": all_results,
              "no_dev": [r for r in all_results if r["group"] not in dev]}
+    if args.dev_only:  # for choosing settings: score the dev pages alone
+        views = {"all_pages": [r for r in all_results if r["group"] in dev],
+                 "no_dev": [r for r in all_results if r["group"] in dev]}
     methods = list(data["methods"])
     report = {}
     for vname, results in views.items():
@@ -326,6 +335,7 @@ def main():
     s = sub.add_parser("score")
     s.add_argument("results")
     s.add_argument("--dev-groups", default=None)
+    s.add_argument("--dev-only", action="store_true", help="score only the dev pages (to choose settings)")
     s.add_argument("--workers", type=int, default=os.cpu_count())
     a = ap.parse_args()
     extract(a) if a.cmd == "extract" else score(a)

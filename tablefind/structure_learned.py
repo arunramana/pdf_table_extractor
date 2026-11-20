@@ -197,12 +197,13 @@ def pick_gutters(cands, p, thr=0.5):
     return sorted((a + b) / 2 for a, b in kept)
 
 
-def layout(P, thr_cols=0.5, thr_rows=0.5):
+def layout(P, thr_cols=0.5, thr_rows=0.5, seps=None):
     """Column separators and rows (lists of line indexes) for a prepared table."""
     import numpy as np
     cm, rm = models()
-    cands = gutter_cands(P)
-    seps = pick_gutters(cands, cm.predict(np.array([c[2] for c in cands]), num_threads=1), thr_cols) if cands else []
+    cands = gutter_cands(P) if seps is None else None
+    if seps is None:
+        seps = pick_gutters(cands, cm.predict(np.array([c[2] for c in cands]), num_threads=1), thr_cols) if cands else []
     rows = [[0]]
     if len(P["lines"]) > 1:
         pr = rm.predict(np.array(row_pairs(P, seps)), num_threads=1)
