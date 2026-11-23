@@ -20,7 +20,7 @@ from typing import Iterable, Optional, Sequence, Union
 
 import pypdfium2 as pdfium
 
-from .loader import PageData, load_pdfium
+from .loader import PageData
 from .nn import TableNet
 from .pipeline import hybrid_candidates, select
 from .structure import read_table, to_html
@@ -36,6 +36,7 @@ class Table:
     page: int                                   # 1-based page number
     box: tuple[float, float, float, float]     # (x0, top, x1, bottom), points
     score: float                                # 0..1, how sure we are
+    source: str = "pdf"                         # where the words came from: "pdf" or "image"
     cells: list[list[tuple[str, int, int]]] = field(repr=False, default_factory=list)
     """Grid of rows; each cell is (text, colspan, rowspan). As in HTML, a cell
     covered by a rowspan from the row above is not repeated in its own row."""
@@ -73,11 +74,32 @@ class TableFinder:
     method="hybrid" (default) pools alignment and neural-net candidates and
     picks among them with the shipped LightGBM rescorer. method="nn" uses the
     net's boxes alone and does not need LightGBM.
+
+    words says where the words come from (OCR needs `pip install tablefind[ocr]`):
+      "auto" (default)  the PDF's text layer; a scanned page, or a picture
+                        with no text in it, is rendered and read with OCR.
+                        Without the OCR extra such areas are skipped.
+      "pdf"             the text layer only, never OCR.
+      "image"           as "auto", then every table found is rendered and
+                        its cells are read from the image (for PDFs whose
+                        text layer is wrong or garbled).
+      "scan"            ignore the text layer: read the whole rendered page.
     """
 
-    def __init__(self, method: str = "hybrid", min_score: float = 0.5, threads: int = 1):
+    def __init__(self, method: str = "hybrid", min_score: float = 0.5, threads: int = 1,
+                 words: str = "auto", ocr_engine: str = "rapidocr", dpi: int = 200):
+        from .ocr import ENGINES, WORDS
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS}, not {method!r}")
+        if words not in WORDS:
+            raise ValueError(f"words must be one of {WORDS}, not {words!r}")
+        if ocr_engine not in ENGINES:
+            raise ValueError(f"ocr_engine must be one of {ENGINES}, not {ocr_engine!r}")
+        self.words, self.ocr_engine, self.dpi = words, ocr_engine, dpi
+        if words == "auto" and not _have_ocr(ocr_engine):
+            self.words = "pdf"   # no OCR installed: born-digital pages still work
+        elif words in ("image", "scan") and not _have_ocr(ocr_engine):
+            raise ImportError(f"words={words!r} needs OCR: pip install tablefind[ocr]")
         self.method = method
         self.min_score = min_score
         self.net = TableNet(threads=threads)
@@ -105,6 +127,27 @@ class TableFinder:
         keep = select(preds, self.min_score)
         return sorted((preds[k] for k in keep), key=lambda x: -x[1])
 
+    def load(self, doc: pdfium.PdfDocument, pno: int) -> PageData:
+        """Page `pno` (1-based) read as `self.words` says."""
+        from .ocr import read_page
+        return read_page(doc, pno - 1, self.words, self.ocr_engine, self.dpi)
+
+    def find_on_loaded(self, doc: pdfium.PdfDocument, pno: int, pd: Optional[PageData] = None) -> list[Table]:
+        """Tables on page `pno` (1-based) of an open document."""
+        from .ocr import table_pages
+        if pd is None:
+            pd = self.load(doc, pno)
+        found = self.find_on_page(pd)
+        srcs = [pd] * len(found)
+        if self.words == "image" and found:   # render the tables' area once, read it
+            srcs = table_pages(doc, pno - 1, pd, [b for b, _ in found], self.dpi, self.ocr_engine)
+        out = []
+        for (box, score), src in zip(found, srcs):
+            tbox, grid = read_table(src, box)
+            how = "image" if _mostly_ocr(src, tbox) else "pdf"
+            out.append(Table(pno, tuple(tbox), score, how, grid))
+        return out
+
     def find(self, pdf: PdfSource, pages: Optional[Iterable[int]] = None) -> list[Table]:
         """All tables in `pdf` (a path, bytes or an open PdfDocument).
         `pages` are 1-based; default is every page."""
@@ -116,26 +159,38 @@ class TableFinder:
             for pno in numbers:
                 if not 1 <= pno <= len(doc):
                     raise IndexError(f"page {pno} out of range 1..{len(doc)}")
-                pd = load_pdfium(doc, pno - 1)
-                for box, score in self.find_on_page(pd):
-                    tbox, grid = read_table(pd, box)
-                    out.append(Table(pno, tuple(tbox), score, grid))
+                out += self.find_on_loaded(doc, pno)
             return out
         finally:
             if own:
                 doc.close()
 
 
+def _have_ocr(engine: str) -> bool:
+    import importlib.util
+    if engine == "rapidocr":
+        return importlib.util.find_spec("rapidocr") is not None
+    import shutil
+    return importlib.util.find_spec("pytesseract") is not None and shutil.which("tesseract") is not None
+
+
+def _mostly_ocr(pd: PageData, box) -> bool:
+    from .ocr import _inside
+    inside = [w.ocr for w in pd.words if _inside(w, box)]
+    return bool(inside) and sum(inside) * 2 > len(inside)
+
+
 _DEFAULT: dict[tuple, TableFinder] = {}
 
 
 def find_tables(pdf: PdfSource, pages: Optional[Iterable[int]] = None,
-                method: str = "hybrid", min_score: float = 0.5) -> list[Table]:
+                method: str = "hybrid", min_score: float = 0.5, words: str = "auto") -> list[Table]:
     """Find every table in a PDF and read its rows and columns.
 
+    `words` is where the words come from; see `TableFinder`.
     The models are loaded on first use and kept for later calls.
     """
-    key = (method, min_score)
+    key = (method, min_score, words)
     if key not in _DEFAULT:
-        _DEFAULT[key] = TableFinder(method, min_score)
+        _DEFAULT[key] = TableFinder(method, min_score, words=words)
     return _DEFAULT[key].find(pdf, pages)

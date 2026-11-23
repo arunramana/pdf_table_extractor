@@ -91,8 +91,7 @@ def s_camelot_lattice(docs, i):
 
 # ------------------------------------------------------------------ extract
 def _run_doc(pdf, pages, methods):
-    from methods import Docs, m_align_nn, m_nn
-    from tablefind.loader import load_pdfium
+    from methods import Docs, load_page, m_align_nn, m_nn
     from tablefind.structure import read_table, to_html
     docs = Docs(pdf)
     if "pdfplumber" in methods:
@@ -120,9 +119,16 @@ def _run_doc(pdf, pages, methods):
                         cands = (m_align_nn if m == "align_nn" else m_nn)(docs, p - 1, rec)
                         rec["pred"][m] = cands
                         t1 = time.perf_counter()
-                        pd = load_pdfium(docs.pdfium, p - 1)
+                        pd = load_page(docs, p - 1)
                         t2 = time.perf_counter()
-                        read = [read_table(pd, b, os.environ.get("TABLEFIND_STRUCT", "blend")) for b, _ in cands]
+                        smethod = os.environ.get("TABLEFIND_STRUCT", "blend")
+                        if os.environ.get("TABLEFIND_WORDS") == "image":
+                            # rebuild every table from its rendered area, as words="image" does
+                            from tablefind.ocr import table_pages
+                            srcs = table_pages(docs.pdfium, p - 1, pd, [b for b, _ in cands])
+                            read = [read_table(src, b, smethod) for src, (b, _) in zip(srcs, cands)]
+                        else:
+                            read = [read_table(pd, b, smethod) for b, _ in cands]
                         # boxes trimmed of captions / footnotes the table step dropped
                         rec["pred"][m] = [(tuple(nb), s) for (nb, _), (_, s) in zip(read, cands)]
                         rec["html"][m] = [to_html(g) for _, g in read]
@@ -217,11 +223,16 @@ def score(args):
         views = {"all_pages": [r for r in all_results if r["group"] in dev],
                  "no_dev": [r for r in all_results if r["group"] in dev]}
     methods = list(data["methods"])
+    train_ref = None
+    if args.rescorer_from:   # fold models learnt on another run (e.g. words=pdf)
+        with open(Path(args.rescorer_from) / "raw.pkl", "rb") as fh:
+            train_ref = [r for r in sorted(pickle.load(fh)["results"], key=page_key)
+                         if r["group"] not in dev]
     report = {}
     for vname, results in views.items():
         results = [dict(r, pred=dict(r["pred"])) for r in results]
         if "align_nn" in methods and vname == "no_dev":
-            add_lgbm(results, "align_nn")  # out-of-fold, grouped by document/company
+            add_lgbm(results, "align_nn", train=train_ref)  # out-of-fold, grouped by document/company
         final = {}  # (page index, method) -> list of (box, html)
         for ri, r in enumerate(results):
             for m in methods:
@@ -337,6 +348,8 @@ def main():
     s.add_argument("--dev-groups", default=None)
     s.add_argument("--dev-only", action="store_true", help="score only the dev pages (to choose settings)")
     s.add_argument("--workers", type=int, default=os.cpu_count())
+    s.add_argument("--rescorer-from", default=None,
+                   help="learn the out-of-fold rescorer on another run's candidates (to compare word sources)")
     a = ap.parse_args()
     extract(a) if a.cmd == "extract" else score(a)
 

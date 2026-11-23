@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tablefind"
 version = "0.1.0"
-description = "Find tables in PDFs and read their rows and columns from the PDF's own words and lines. No PyTorch, no GPU."
+description = "Find tables in PDFs and read their rows and columns from the PDF's own words and lines, or from the rendered page for scans. No PyTorch, no GPU."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -24,6 +24,7 @@ classifiers = [
 
 [project.optional-dependencies]
 render = ["pillow>=9"]
+ocr = ["rapidocr>=3.4"]   # scanned pages and words read from the image (PP-OCR on onnxruntime)
 bench = [
     "pdfplumber>=0.11",
     "pymupdf>=1.24",

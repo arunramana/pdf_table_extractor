@@ -9,6 +9,7 @@ LightGBM rescorer and plain Python. MIT licence.
 ```
 pip install .            # or: pip install -r requirements.txt  (exact tested versions)
 pip install ".[render]"  # + pillow, to save PNG crops of the tables
+pip install ".[ocr]"     # + rapidocr, to read scanned pages and pictures of tables
 ```
 
 Python 3.10 or newer. Tested on Windows 11 with Python 3.12 and 3.13, numpy
@@ -25,6 +26,22 @@ for t in find_tables("report.pdf"):          # pages=[1, 3] for some pages
     html = t.html                            # <table><tr><td>...</td>...</table>
 ```
 
+Where the words come from (`words=`):
+
+* `"auto"` (default): the PDF's text layer. A scanned page (no text layer)
+  or a picture with no text in it is rendered and read with OCR, then goes
+  through the same table finder and rows-and-columns step. Without the
+  `ocr` extra those areas are skipped and born-digital pages work as before.
+* `"pdf"`: the text layer only, never OCR.
+* `"image"`: find tables as in "auto", then render each table's area and
+  build its cells from the image (for PDFs whose text layer is garbled).
+* `"scan"`: ignore the text layer; read the whole rendered page.
+
+`t.source` says whether a table's words came from the `"pdf"` or the `"image"`.
+OCR is PP-OCR run on onnxruntime (`rapidocr`); `ocr_engine="tesseract"` uses
+an installed Tesseract instead. Drawn rules on images are found from the
+pixels with numpy.
+
 `find_tables(pdf, method="nn")` skips the LightGBM rescorer and uses the net's
 boxes alone. To keep the models loaded across many files, make one
 `tablefind.TableFinder()` and call `.find(pdf)` on it.
@@ -34,6 +51,7 @@ Command line:
 ```
 python -m tablefind report.pdf                     # list the tables
 python -m tablefind report.pdf --out out --render  # + JSON, HTML and PNG per table
+python -m tablefind scan.pdf --words scan          # read every page from pixels
 ```
 
 ## How it works
@@ -46,6 +64,8 @@ python -m tablefind report.pdf --out out --render  # + JSON, HTML and PNG per ta
 4. `pipeline.py` pools both kinds of candidates; the LightGBM rescorer
    (`rescorer_lgbm.txt`) picks the tables.
 5. `structure.py` turns each table into rows, columns and colspans.
+6. `ocr.py` renders a page or a table area, reads its words (OCR) and
+   rules (pixels) into the same `PageData`, so steps 2-5 run unchanged.
 
 ## Benchmark
 
