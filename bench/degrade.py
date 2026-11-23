@@ -68,8 +68,48 @@ def degrade(img: np.ndarray, p: dict, seed: int, out_shape) -> np.ndarray:
     return np.asarray(im, dtype=np.uint8)
 
 
+def install_cache(path: str | None = None):
+    """Cache RapidOCR's raw output on disk, keyed by the image's bytes
+    (default dir: $TABLEFIND_OCR_CACHE). Re-runs then skip OCR, so the steps
+    after it (word boxes, rows and columns) can be tuned quickly."""
+    import hashlib
+    import pickle
+    from types import SimpleNamespace
+    path = path or os.environ.get("TABLEFIND_OCR_CACHE")
+    if not path:
+        return
+    from tablefind import ocr
+    if getattr(ocr._rapidocr, "_cached", False):
+        return
+    os.makedirs(path, exist_ok=True)
+    orig = ocr._rapidocr
+
+    def call(rgb, **kw):
+        h = hashlib.sha1(rgb[..., 0].tobytes() + repr(rgb.shape).encode()).hexdigest()
+        f = os.path.join(path, h + ".pkl")
+        if os.path.exists(f):
+            with open(f, "rb") as fh:
+                return pickle.load(fh)
+        res = orig()(rgb, **kw)
+        keep = SimpleNamespace(
+            txts=None if res is None else res.txts,
+            boxes=None if res is None else res.boxes,
+            word_results=None if res is None else getattr(res, "word_results", None))
+        with open(f + ".tmp", "wb") as fh:
+            pickle.dump(keep, fh)
+        os.replace(f + ".tmp", f)
+        return keep
+
+    def engine():
+        return call
+
+    engine._cached = True
+    ocr._rapidocr = engine
+
+
 def install(name: str | None = None):
     """Wrap tablefind.ocr.render with the named preset (default: $TABLEFIND_DEGRADE)."""
+    install_cache()
     name = name or os.environ.get("TABLEFIND_DEGRADE")
     if not name:
         return

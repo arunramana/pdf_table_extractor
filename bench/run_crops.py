@@ -31,7 +31,7 @@ def _one(job):
     from paper_metrics.grits import grits_from_html
     from paper_metrics.utils import normalize_cell
     from tablefind import find_tables
-    if os.environ.get("TABLEFIND_DEGRADE"):  # simulated scanner / deskew (bench/degrade.py)
+    if os.environ.get("TABLEFIND_DEGRADE") or os.environ.get("TABLEFIND_OCR_CACHE"):  # bench/degrade.py
         import degrade
         degrade.install()
     t = time.perf_counter()

@@ -143,3 +143,33 @@ def test_deskew():
     tables = find_tables(buf.getvalue())
     assert len(tables) == 1 and tables[0].source == "image"
     assert tables[0].rows == find_tables(SAMPLE, pages=[1])[0].rows
+
+
+def test_noisy_scan_word_boxes():
+    """Specks and dust around a text line do not stretch its word boxes, and a
+    noisy scan of the sample gives the same table as the text layer."""
+    import io
+    import numpy as np
+    from PIL import Image
+    from tablefind.ocr import _despeckle, _ink_band
+    ink = np.zeros((60, 200), bool)
+    for c in range(10, 190, 5):
+        ink[20:32, c:c + 2] = True                   # a text line: rows 20..31
+    ink[3, 50] = ink[55, 120] = ink[8, 170] = True   # specks above and below
+    clean = _despeckle(ink, 200 / 72)
+    assert clean[20:32].sum() == ink[20:32].sum() and not clean[:20].any()
+    assert _ink_band(clean, 0, 0, 200, 60, 200 / 72) == (20, 32)
+    if not _have_ocr():
+        return
+    import pypdfium2 as pdfium
+    page = pdfium.PdfDocument(str(SAMPLE))[0]
+    a = np.asarray(page.render(scale=200 / 72, grayscale=True).to_pil().convert("L"), np.float32)
+    rng = np.random.default_rng(0)
+    a = 40 + a * (225 - 40) / 255 + rng.normal(0, 10, a.shape)   # gray paper and ink, noise
+    dust = rng.random(a.shape) < 0.002
+    a[dust] = rng.uniform(0, 120, int(dust.sum()))
+    buf = io.BytesIO()
+    Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).save(buf, "PDF", resolution=200.0)
+    tables = find_tables(buf.getvalue())
+    assert len(tables) == 1 and tables[0].source == "image"
+    assert tables[0].rows == find_tables(SAMPLE, pages=[1])[0].rows
