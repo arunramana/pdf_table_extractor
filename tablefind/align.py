@@ -93,8 +93,15 @@ def _space_width(lines: list[list[Word]], lh: float) -> float:
     return median(gaps)
 
 
-def signatures(lines: list[list[Word]], lh: float) -> list[list[ACell]]:
+def signatures(lines: list[list[Word]], lh: float, sp_max: float | None = None) -> list[list[ACell]]:
+    """Split each line into cells at gaps wider than a few word spaces.
+
+    sp_max caps the estimated word space. Without it, a tightly set table
+    with one word per cell has no ordinary spaces to measure, so the "space"
+    is the column gap itself and whole rows become one cell."""
     sp = _space_width(lines, lh)
+    if sp_max is not None:
+        sp = min(sp, sp_max)
     col_gap = max(2.5 * sp, 0.5 * lh)
     sigs = []
     for li, ln in enumerate(lines):

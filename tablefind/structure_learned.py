@@ -21,6 +21,10 @@ from .layout import text_lines
 COLS_MODEL = Path(__file__).with_name("structure_cols_lgbm.txt")
 ROWS_MODEL = Path(__file__).with_name("structure_rows_lgbm.txt")
 _MODELS = None
+# A word space is at most this many line heights (chosen on the dev pages,
+# results/icdar_gap_2026-11-23.md). Without a cap, a tightly set table has no
+# ordinary spaces to measure and whole rows read as one cell.
+SP_MAX = 0.25
 
 
 def prep(pd, box):
@@ -33,7 +37,7 @@ def prep(pd, box):
     lines = [ln for ln in (_clean_line(_drop_spaced_leaders(ln)) for ln in text_lines(words)) if ln]
     if not lines:
         return None
-    sigs = signatures(lines, lh)
+    sigs = signatures(lines, lh, sp_max=SP_MAX * lh)
     n = len(lines)
     lines, sigs, cut_top = _trim(lines, sigs)
     if not lines:
