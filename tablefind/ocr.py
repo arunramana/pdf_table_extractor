@@ -42,6 +42,10 @@ RULE_MIN = 15.0      # a rule is at least this long (points); text strokes are s
 RULE_THICK = 4.0     # ...and at most this thick (points); thicker is a filled area
 MAX_SKEW = 3.0       # deskew: largest tilt looked for (degrees), each way
 MIN_SKEW = 0.15      # ...and smallest tilt corrected; straighter pages are left alone
+# Noise-robust word boxes (tuned on the dev pages under simulated scans):
+SPECK = 3            # ink specks of at most this many pixels (at DPI) are noise
+BAND_MIN = 3         # a pixel row (at DPI) is part of a text line with this much ink
+BAND_GAP = 0.5       # ...and the line's rows may break for at most this (points)
 ENGINES = ("rapidocr", "tesseract")
 # OCR threads; 0 lets onnxruntime use every core. The benchmark sets 1 per worker.
 THREADS = int(os.environ.get("TABLEFIND_OCR_THREADS", "0"))
@@ -257,21 +261,85 @@ def _text_ink(ink: np.ndarray, min_len: int) -> np.ndarray:
     return ink & ~_long_runs(ink, min_len) & ~_long_runs(ink.T, min_len).T
 
 
+def _box_sum(a: np.ndarray, r: int) -> np.ndarray:
+    """Sum of `a` over the (2r+1) x (2r+1) window around each pixel."""
+    c = np.pad(a.astype(np.int32), ((r + 1, r), (r + 1, r))).cumsum(0).cumsum(1)
+    k = 2 * r + 1
+    return c[k:, k:] - c[:-k, k:] - c[k:, :-k] + c[:-k, :-k]
+
+
+def _despeckle(ink: np.ndarray, scale: float) -> np.ndarray:
+    """Ink without isolated specks (scanner noise and dust): pixels with at
+    most SPECK ink pixels (scaled to the dpi) in the 5x5 window around them.
+    The smallest marks of clean text (a full stop, an i-dot) are larger."""
+    n = int(round(SPECK * (scale * 72 / DPI) ** 2))
+    if n < 1 or not ink.any():
+        return ink
+    return ink & (_box_sum(ink, 2) > n)
+
+
+def _ink_band(ink: np.ndarray, x0, t, x1, b, scale: float):
+    """Top and bottom (pixels) of a text line's ink inside its OCR box: the
+    rows holding at least BAND_MIN ink pixels, grown from the densest row
+    across gaps of at most BAND_GAP points. Stray specks above or below the
+    line, and the edge of a neighbouring line caught in a padded box, are
+    left out, so neighbouring lines do not touch. None if the box has no ink."""
+    H, W = ink.shape
+    X0, T = max(0, int(x0)), max(0, int(t))
+    X1, B = min(W, int(np.ceil(x1)) + 1), min(H, int(np.ceil(b)) + 1)
+    if X1 <= X0 or B <= T:
+        return None
+    prof = ink[T:B, X0:X1].sum(axis=1)
+    if not prof.any():
+        return None
+    need = max(1, round(BAND_MIN * scale * 72 / DPI))
+    on = np.flatnonzero(prof >= min(need, prof.max()))
+
+    gap = max(1, int(round(BAND_GAP * scale)))
+    # runs of rows split at more than `gap` empty rows; keep the one with the most ink
+    runs = np.split(on, np.flatnonzero(np.diff(on) > gap + 1) + 1)
+    best = max(runs, key=lambda r: prof[r[0]:r[-1] + 1].sum())
+    return T + best[0], T + best[-1] + 1
+
+
+def _clip_to_neighbours(boxes):
+    """Line boxes cut back to halfway to the next line above and below.
+    The text detector pads its boxes, so on tightly set lines a box reaches
+    into its neighbours' ascenders and descenders; their ink is not ours."""
+    if len(boxes) < 2:
+        return boxes
+    b = np.asarray(boxes, dtype=float)
+    cy, h = (b[:, 1] + b[:, 3]) / 2, b[:, 3] - b[:, 1]
+    xo = np.minimum(b[:, None, 2], b[None, :, 2]) - np.maximum(b[:, None, 0], b[None, :, 0])
+    dc = cy[None, :] - cy[:, None]           # [i, j] > 0: j lies below i
+    near = (xo > 0) & (np.abs(dc) > 0.5 * np.minimum(h[:, None], h[None, :]))
+    mid = (cy[:, None] + cy[None, :]) / 2
+    top = np.where(near & (dc < 0), mid, -np.inf).max(axis=1)
+    bot = np.where(near & (dc > 0), mid, np.inf).min(axis=1)
+    out = []
+    for (x0, t, x1, bt), tp, bm in zip(boxes, top, bot):
+        t2, b2 = max(t, tp), min(bt, bm)
+        out.append((x0, t2, x1, b2) if b2 - t2 >= 0.4 * (bt - t) else (x0, t, x1, bt))
+    return out
+
+
 def _tight_words(img: np.ndarray, lines, scale: float):
     """OCR boxes are loose (the text detector pads them on every side), which
     hides the gaps between cells. Shrink each word to its ink, and give every
     word on a line the line's ink height, padded like a font box (the PDF
-    text layer's words are one font size tall)."""
-    ink = _text_ink(img < INK, max(8, int(RULE_MIN * scale / 2)))
+    text layer's words are one font size tall). Scanner specks are ignored,
+    so noise does not stretch the boxes until neighbouring lines touch."""
+    ink = _despeckle(_text_ink(img < INK, max(8, int(RULE_MIN * scale / 2))), scale)
     out = []
-    for lbox, words in lines:
-        le = _ink_extent(ink, *lbox)
-        if le is None:
+    clipped = _clip_to_neighbours([l for l, _ in lines])
+    for (lbox, words), cbox in zip(lines, clipped):
+        band = _ink_band(ink, *cbox, scale)
+        if band is None:
             continue
-        h = le[3] - le[1]
-        top, bot = le[1] - 0.15 * h, le[3] + 0.1 * h
+        h = band[1] - band[0]
+        top, bot = band[0] - 0.15 * h, band[1] + 0.1 * h
         for x0, t, x1, b, text in words:
-            e = _ink_extent(ink, x0 - 1, lbox[1], x1 + 1, lbox[3])
+            e = _ink_extent(ink, x0 - 1, band[0], x1 + 1, band[1] - 1)
             if e is not None:
                 x0, x1 = e[0], e[2]
             out.append((x0, top, x1, bot, text))
