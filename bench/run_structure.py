@@ -94,6 +94,10 @@ def _run_doc(pdf, pages, methods):
     from methods import Docs, load_page, m_align_nn, m_nn
     from tablefind.structure import read_table, to_html
     docs = Docs(pdf)
+    if os.environ.get("TABLEFIND_DEGRADE"):  # simulated scanner (bench/degrade.py)
+        import degrade
+        degrade.install()
+        docs.pdfium._tf_name = Path(pdf).name
     if "pdfplumber" in methods:
         docs.plumber.pages
     docs.pdfium

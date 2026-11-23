@@ -40,6 +40,8 @@ DPI = 200            # render resolution for OCR
 INK = 160            # gray level below which a pixel is ink (0 black .. 255 white)
 RULE_MIN = 15.0      # a rule is at least this long (points); text strokes are shorter
 RULE_THICK = 4.0     # ...and at most this thick (points); thicker is a filled area
+MAX_SKEW = 3.0       # deskew: largest tilt looked for (degrees), each way
+MIN_SKEW = 0.15      # ...and smallest tilt corrected; straighter pages are left alone
 ENGINES = ("rapidocr", "tesseract")
 # OCR threads; 0 lets onnxruntime use every core. The benchmark sets 1 per worker.
 THREADS = int(os.environ.get("TABLEFIND_OCR_THREADS", "0"))
@@ -97,6 +99,37 @@ def _gray(bmp) -> np.ndarray:
     if a.ndim == 3:
         a = a[..., :3].mean(axis=2) if a.shape[2] >= 3 else a[..., 0]
     return a.astype(np.uint8)
+
+
+# --------------------------------------------------------------------- deskew
+def estimate_skew(img: np.ndarray, max_deg: float = MAX_SKEW, step: float = 0.1) -> float:
+    """The rotation (degrees, counter-clockwise) that makes the text lines of a
+    tilted scan horizontal: the angle whose row-ink profile is sharpest
+    (largest variance), searched on a 4x smaller image."""
+    from PIL import Image
+    small = Image.fromarray(img).reduce(4)
+    ink = Image.fromarray(((np.asarray(small) < INK) * 255).astype(np.uint8))
+    best, best_a = -1.0, 0.0
+    for a in np.arange(-max_deg, max_deg + step / 2, step):
+        prof = np.asarray(ink.rotate(a, resample=Image.NEAREST), dtype=np.float32).sum(axis=1)
+        v = float(prof.var())
+        if v > best:
+            best, best_a = v, float(a)
+    return best_a
+
+
+def deskew(r: Raster) -> Raster:
+    """Straighten a tilted scan before OCR. Rows of a tilted table drift by a
+    line height or more across the page, so the rows-and-columns step merges
+    them. The image is turned about its centre and keeps its size and page
+    frame; pages tilted less than MIN_SKEW are returned unchanged."""
+    from PIL import Image
+    a = estimate_skew(r.img)
+    if abs(a) < MIN_SKEW:
+        return r
+    fill = int(np.median(r.img[:8]))
+    img = Image.fromarray(r.img).rotate(a, resample=Image.BILINEAR, fillcolor=fill)
+    return Raster(np.asarray(img, dtype=np.uint8), r.x0, r.top, r.scale)
 
 
 # ---------------------------------------------------------------------- rules
@@ -315,7 +348,7 @@ def page_from_image(doc: pdfium.PdfDocument, index: int, box=None, dpi: int = DP
         rot = page.get_rotation()
     finally:
         page.close()
-    r = render(doc, index, box, dpi)
+    r = deskew(render(doc, index, box, dpi))
     words, hs, vs = read_raster(r, engine)
     return PageData(x1 - x0, y1 - y0, words=words, hsegs=hs, vsegs=vs,
                     n_chars=sum(len(w.text) for w in words), n_images=1, rotation=rot)
@@ -394,6 +427,8 @@ def add_image_words(pd: PageData, doc: pdfium.PdfDocument, index: int, boxes,
         if not _looks_like_text(render(doc, index, b, 50, pad=0.0)):
             continue
         r = render(doc, index, b, dpi, pad=0.0)
+        if len(boxes) == 1 and (b[2] - b[0]) * (b[3] - b[1]) > 0.8 * pd.width * pd.height:
+            r = deskew(r)  # a scanned page (not a picture placed on a page)
         words, hs, vs = read_raster(r, engine)
         pd.words.extend(words)
         pd.hsegs.extend(hs)

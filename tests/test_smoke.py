@@ -120,3 +120,26 @@ def test_words_from_image():
     b = find_tables(SAMPLE, pages=[1], words="image")
     assert b[0].source == "image" and a[0].source == "pdf"
     assert a[0].rows == b[0].rows
+
+
+def test_deskew():
+    """A scan tilted by 1.5 degrees is straightened before OCR and gives the
+    same table as the text layer."""
+    import numpy as np
+    from PIL import Image
+    from tablefind.ocr import Raster, deskew, estimate_skew
+    if not _have_ocr():
+        return
+    import io
+    import pypdfium2 as pdfium
+    page = pdfium.PdfDocument(str(SAMPLE))[0]
+    img = page.render(scale=300 / 72, grayscale=True).to_pil().convert("L")
+    tilted = img.rotate(1.5, resample=Image.BILINEAR, fillcolor=255)
+    assert abs(estimate_skew(np.asarray(tilted)) + 1.5) <= 0.1
+    straight = deskew(Raster(np.asarray(tilted), 0.0, 0.0, 1.0))
+    assert abs(estimate_skew(straight.img)) <= 0.1
+    buf = io.BytesIO()
+    tilted.save(buf, "PDF", resolution=300.0)
+    tables = find_tables(buf.getvalue())
+    assert len(tables) == 1 and tables[0].source == "image"
+    assert tables[0].rows == find_tables(SAMPLE, pages=[1])[0].rows
