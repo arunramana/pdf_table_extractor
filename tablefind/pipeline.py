@@ -11,9 +11,12 @@ from .align import FEATURES as ALIGN_FEATURES, feature_row, guess
 from .geometry import overlap_small
 from .loader import PageData
 from .nn import TableNet, box_prob
+from .refine import NO_REFINE, REFINE_FEATURES, variants
 
-# One row per candidate: the alignment features, then what the net thinks of it.
-FEATURES = ALIGN_FEATURES + ["from_net", "net_inner", "net_ring", "net_score"]
+# One row per candidate: the alignment features, then what the net thinks of
+# it, then whether it is a split/trimmed variant of another candidate.
+NET_FEATURES = ["from_net", "net_inner", "net_ring", "net_score"]
+FEATURES = ALIGN_FEATURES + NET_FEATURES + REFINE_FEATURES
 
 BoxT = tuple  # (x0, top, x1, bottom)
 
@@ -30,10 +33,20 @@ def hybrid_candidates(pd: PageData, net: TableNet) -> list[tuple[BoxT, float, li
     for c in guess(pd):
         inner, ring = box_prob(p, c.box, pd)
         out.append((c.box, 0.5 * c.score + 0.5 * inner,
-                    feature_row(c) + [0.0, inner, ring, 0.0]))
+                    feature_row(c) + [0.0, inner, ring, 0.0] + NO_REFINE))
     for b, s in net.boxes(pd, p=p)[0]:
         inner, ring = box_prob(p, b, pd)
-        out.append((b, s, [0.0] * len(ALIGN_FEATURES) + [1.0, inner, ring, s]))
+        out.append((b, s, [0.0] * len(ALIGN_FEATURES) + [1.0, inner, ring, s] + NO_REFINE))
+    # split / trimmed readings of each box; the rescorer chooses
+    seen = {tuple(b) for b, _, _ in out}
+    na = len(ALIGN_FEATURES)
+    for b, s, f in list(out):
+        for nb, rf in variants(pd, b):
+            if nb in seen:
+                continue
+            seen.add(nb)
+            inner, ring = box_prob(p, nb, pd)
+            out.append((nb, s, f[:na] + [f[na], inner, ring, f[na + 3]] + rf))
     return out
 
 
