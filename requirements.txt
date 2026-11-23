@@ -7,3 +7,4 @@ onnxruntime==1.25.1
 lightgbm==4.7.0
 pypdfium2==5.15.2
 pillow==13.0.0          # only for --render (PNG crops of found tables)
+rapidocr==3.10.0        # only for OCR: scanned pages, words="image" (pip install ".[ocr]")

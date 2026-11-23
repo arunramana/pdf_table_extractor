@@ -156,9 +156,13 @@ LGBM_PARAMS = dict(objective="binary", learning_rate=0.05, num_leaves=31,
 LGBM_ROUNDS = 300
 
 
-def add_lgbm(results, base: str, seed=0, folds=5):
+def add_lgbm(results, base: str, seed=0, folds=5, train=None):
     """Out-of-fold LightGBM scores for every candidate of method `base`,
     stored as method f"{base}_lgbm".
+
+    `train` (default: `results`) are the pages the fold models learn from;
+    pass another run's results to score this run's candidates with that
+    run's models (same folds), so only the candidates differ, not the model.
 
     Folds are split by group (a document, or a company for FinTabNet), so a
     group's pages are never in both training and test. Label: the candidate
@@ -171,27 +175,31 @@ def add_lgbm(results, base: str, seed=0, folds=5):
     groups = sorted({r.get("group", r["pdf"]) for r in results})
     random.Random(seed).shuffle(groups)
     fold_of = {d: k % folds for k, d in enumerate(groups)}
-    X, y, where = [], [], []
-    for ri, r in enumerate(results):
-        for ci, (box, _, feats) in enumerate(r.get(key, [])):
-            best = max((iou(box, g) for g in r["gt"]), default=0.0)
-            X.append(feats)
-            y.append(1 if best >= 0.5 else 0)
-            where.append((ri, ci))
-    if not X:
+    def table(rs):
+        X, y, where = [], [], []
+        for ri, r in enumerate(rs):
+            for ci, (box, _, feats) in enumerate(r.get(key, [])):
+                best = max((iou(box, g) for g in r["gt"]), default=0.0)
+                X.append(feats)
+                y.append(1 if best >= 0.5 else 0)
+                where.append((ri, ci))
+        f = np.array([fold_of.get(rs[ri].get("group", rs[ri]["pdf"]), -1) for ri, _ in where])
+        return np.array(X), np.array(y), where, f
+
+    X, y, where, f = table(results)
+    if not len(X):
         return {}
-    X, y = np.array(X), np.array(y)
-    f = np.array([fold_of[results[ri].get("group", results[ri]["pdf"])] for ri, _ in where])
+    Xt, yt, _, ft = (X, y, where, f) if train is None else table(train)
     prob = np.zeros(len(y))
     params = dict(LGBM_PARAMS, seed=seed)
     for k in range(folds):
-        tr, te = f != k, f == k
+        tr, te = ft != k, f == k
         if te.sum() == 0:
             continue
-        if len(set(y[tr])) < 2:
-            prob[te] = float(y[tr][0])
+        if len(set(yt[tr])) < 2:
+            prob[te] = float(yt[tr][0])
             continue
-        model = lgb.train(params, lgb.Dataset(X[tr], y[tr]), num_boost_round=LGBM_ROUNDS)
+        model = lgb.train(params, lgb.Dataset(Xt[tr], yt[tr]), num_boost_round=LGBM_ROUNDS)
         prob[te] = model.predict(X[te])
     name = f"{base}_lgbm"
     for r in results:

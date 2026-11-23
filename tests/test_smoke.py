@@ -74,3 +74,49 @@ def test_structure_methods():
         _, grid = read_table(pd, t.box, m)
         assert len(grid) == 6 and all(sum(c[1] for c in r) == 5 for r in grid), m
     d.close()
+
+
+# ------------------------------------------------------- words from the image
+SCANNED = ROOT / "examples" / "sample-scanned.pdf"   # sample.pdf's pages as JPEG pictures only
+
+
+def _have_ocr():
+    import importlib.util
+    return importlib.util.find_spec("rapidocr") is not None
+
+
+def test_image_rules():
+    """Drawn rules are found from pixels: long thin dark runs, not text."""
+    import numpy as np
+    from tablefind.ocr import Raster, image_rules
+    img = np.full((200, 300), 255, np.uint8)
+    img[50:52, 20:280] = 0          # a horizontal rule, 2 px thick
+    img[10:190, 150] = 0            # a vertical rule
+    img[100:130, 40:60] = 0         # a blob (a letter): too short and thick for a rule
+    hs, vs = image_rules(Raster(img, 10.0, 20.0, 2.0))   # 2 px per point, offset (10, 20)
+    assert len(hs) == 1 and len(vs) == 1
+    x0, y, x1, _ = hs[0]
+    assert abs(x0 - 20.0) < 1 and abs(x1 - 150.0) < 1 and abs(y - 45.5) < 1
+    assert abs(vs[0][0] - 85.25) < 1
+
+
+def test_scanned_pdf():
+    """A page with no text layer is read from its picture, with the same result."""
+    if not _have_ocr():
+        return
+    tables = find_tables(SCANNED)
+    _check_sample(tables)
+    assert all(t.source == "image" for t in tables)
+    text = find_tables(SAMPLE)
+    assert [t.rows for t in tables] == [t.rows for t in text]
+    assert find_tables(SCANNED, words="pdf") == []
+
+
+def test_words_from_image():
+    """words="image" rebuilds a born-digital table from its rendered area."""
+    if not _have_ocr():
+        return
+    a = find_tables(SAMPLE, pages=[1])
+    b = find_tables(SAMPLE, pages=[1], words="image")
+    assert b[0].source == "image" and a[0].source == "pdf"
+    assert a[0].rows == b[0].rows

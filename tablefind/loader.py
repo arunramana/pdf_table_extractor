@@ -26,6 +26,7 @@ class Word:
     x1: float
     bottom: float
     text: str
+    ocr: bool = False      # read from the rendered image, not the text layer
 
 
 @dataclass

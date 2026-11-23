@@ -1,0 +1,469 @@
+"""Read words and drawn rules from pixels instead of the PDF's text layer.
+
+Used for
+
+* scanned pages (no text layer): the whole page is rendered and read;
+* pictures inside a born-digital page (a table pasted as an image): only the
+  picture's area is rendered and read, and its words join the page's own;
+* `words="image"`: each found table's area is rendered and read, and the
+  table is built from those words (for PDFs whose text layer is broken).
+
+Whatever the source, the result is an ordinary `PageData` in points from the
+visible page's top-left corner, so table finding and rows-and-columns run
+unchanged on it.
+
+Two OCR engines, both optional extras:
+
+* "rapidocr" (default): PP-OCR models run with onnxruntime, which tablefind
+  already uses. `pip install tablefind[ocr]`.
+* "tesseract": the Tesseract program through pytesseract. Needs Tesseract
+  installed on the system.
+
+Drawn rules are found from the pixels directly (long thin runs of dark
+pixels), with numpy alone.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import re
+from dataclasses import dataclass
+
+import numpy as np
+import pypdfium2 as pdfium
+import pypdfium2.raw as pr
+
+from .loader import AXIS_TOL, PageData, Word, visible_box  # noqa: F401
+
+DPI = 200            # render resolution for OCR
+INK = 160            # gray level below which a pixel is ink (0 black .. 255 white)
+RULE_MIN = 15.0      # a rule is at least this long (points); text strokes are shorter
+RULE_THICK = 4.0     # ...and at most this thick (points); thicker is a filled area
+ENGINES = ("rapidocr", "tesseract")
+# OCR threads; 0 lets onnxruntime use every core. The benchmark sets 1 per worker.
+THREADS = int(os.environ.get("TABLEFIND_OCR_THREADS", "0"))
+TESSERACT_CONFIG = "--psm 11"   # sparse text: finds table cells best
+
+
+# ------------------------------------------------------------------ rendering
+@dataclass
+class Raster:
+    img: np.ndarray       # uint8 gray, H x W
+    x0: float             # where the image's top-left sits on the page (points)
+    top: float
+    scale: float          # pixels per point
+
+    def to_page(self, x0, top, x1, bottom):
+        s = self.scale
+        return (self.x0 + x0 / s, self.top + top / s, self.x0 + x1 / s, self.top + bottom / s)
+
+
+def render(doc: pdfium.PdfDocument, index: int, box=None, dpi: int = DPI, pad: float = 2.0) -> Raster:
+    """Render page `index` (0-based), or only `box` (x0, top, x1, bottom in
+    points from the visible page's top-left), as 8-bit gray.
+
+    The image is in the page's own (unrotated) frame, the frame the text
+    layer and `PageData` use, even when the page is shown rotated."""
+    page = doc[index]
+    try:
+        vx0, vy0, vx1, vy1 = visible_box(page)
+        pw, ph = vx1 - vx0, vy1 - vy0
+        rot = page.get_rotation() % 360
+        scale = dpi / 72
+        if box is None:
+            x0, top, x1, bot = 0.0, 0.0, pw, ph
+        else:
+            x0, top = max(0.0, box[0] - pad), max(0.0, box[1] - pad)
+            x1, bot = min(pw, box[2] + pad), min(ph, box[3] + pad)
+        if rot == 0:
+            # pdfium's crop is how much to cut from (left, bottom, right, top)
+            bmp = page.render(scale=scale, crop=(x0, ph - bot, pw - x1, top), grayscale=True)
+            img = _gray(bmp)
+        else:
+            # undo the page's rotation, then cut out the box
+            bmp = page.render(scale=scale, rotation=(360 - rot) % 360, grayscale=True)
+            img = _gray(bmp)
+            H, W = img.shape
+            sy, sx = H / ph, W / pw
+            img = img[int(top * sy):int(np.ceil(bot * sy)), int(x0 * sx):int(np.ceil(x1 * sx))]
+        return Raster(np.ascontiguousarray(img), x0, top, scale)
+    finally:
+        page.close()
+
+
+def _gray(bmp) -> np.ndarray:
+    a = bmp.to_numpy()
+    if a.ndim == 3:
+        a = a[..., :3].mean(axis=2) if a.shape[2] >= 3 else a[..., 0]
+    return a.astype(np.uint8)
+
+
+# ---------------------------------------------------------------------- rules
+def _runs_1d(row: np.ndarray, min_len: int):
+    """(start, end) of runs of True at least `min_len` long in a 1-D bool array."""
+    d = np.diff(np.concatenate(([0], row.view(np.int8), [0])))
+    starts, ends = np.flatnonzero(d == 1), np.flatnonzero(d == -1)
+    keep = ends - starts >= min_len
+    return starts[keep], ends[keep]
+
+
+def _hrules(ink: np.ndarray, min_len: int, max_thick: int, gap: int):
+    """Horizontal rules as (x0, y, x1) in pixels: long runs of ink in a pixel
+    row, joined across small breaks, stacked rows merged into one rule."""
+    found = []  # (y, x0, x1)
+    for y in np.flatnonzero(ink.sum(axis=1) >= min_len):
+        s, e = _runs_1d(ink[y], 1)
+        if not len(s):
+            continue
+        # join pieces separated by tiny gaps (dashed or anti-aliased rules)
+        cs, ce = [s[0]], [e[0]]
+        for a, b in zip(s[1:], e[1:]):
+            if a - ce[-1] <= gap:
+                ce[-1] = b
+            else:
+                cs.append(a)
+                ce.append(b)
+        for a, b in zip(cs, ce):
+            if b - a >= min_len:
+                found.append((int(y), int(a), int(b)))
+    # merge runs in consecutive rows that overlap (a rule a few pixels thick)
+    groups: list[list] = []  # [y0, y1, x0, x1]
+    open_: list[list] = []
+    for y, a, b in found:
+        nxt = []
+        hit = None
+        for g in open_:
+            if g[1] >= y - 1:
+                if hit is None and min(g[3], b) - max(g[2], a) > 0.5 * min(g[3] - g[2], b - a):
+                    g[1], g[2], g[3] = y, min(g[2], a), max(g[3], b)
+                    hit = g
+                nxt.append(g)
+        if hit is None:
+            g = [y, y, a, b]
+            groups.append(g)
+            nxt.append(g)
+        open_ = nxt
+    return [((g[2]), (g[0] + g[1] + 1) / 2, (g[3])) for g in groups if g[1] - g[0] + 1 <= max_thick]
+
+
+def image_rules(r: Raster):
+    """Drawn horizontal and vertical rules in the image, in page points, in
+    the same form as `PageData.hsegs` / `vsegs`."""
+    ink = r.img < INK
+    s = r.scale
+    min_len = max(8, int(RULE_MIN * s))
+    thick = max(2, int(round(RULE_THICK * s)))
+    gap = max(1, int(round(1.0 * s)))
+    hs = [r.to_page(a, y, b, y) for a, y, b in _hrules(ink, min_len, thick, gap)]
+    vs = [r.to_page(y, a, y, b) for a, y, b in _hrules(ink.T, min_len, thick, gap)]
+    return hs, vs
+
+
+# ---------------------------------------------------------------------- words
+_ENGINE_CACHE: dict = {}
+
+
+def _rapidocr():
+    if "rapidocr" not in _ENGINE_CACHE:
+        try:
+            from rapidocr import RapidOCR
+        except ImportError as e:  # pragma: no cover - depends on the install
+            raise ImportError("reading words from images needs rapidocr: "
+                              "pip install tablefind[ocr]") from e
+        import logging
+        _ENGINE_CACHE["rapidocr"] = RapidOCR(params={
+            "Global.log_level": "error",
+            "Global.use_cls": False,          # tables are upright; sideways pages are rotated first
+            "Global.max_side_len": 4000,
+            "Det.limit_type": "max",
+            "Det.limit_side_len": 2560,
+            "EngineConfig.onnxruntime.intra_op_num_threads": THREADS or -1,
+            "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+        })
+        logging.getLogger("RapidOCR").setLevel(logging.ERROR)
+    return _ENGINE_CACHE["rapidocr"]
+
+
+def _split_line(text: str, x0: float, top: float, x1: float, bot: float):
+    """Split one text line into words, sharing its width by character count."""
+    parts = [(m.start(), m.end()) for m in re.finditer(r"\S+", text)]
+    if not parts:
+        return []
+    n = max(1, len(text))
+    w = (x1 - x0) / n
+    return [(x0 + a * w, top, x0 + b * w, bot, text[a:b]) for a, b in parts]
+
+
+def _ink_extent(ink: np.ndarray, x0, t, x1, b):
+    """Tight (x0, top, x1, bottom) of the ink inside a pixel box, or None."""
+    H, W = ink.shape
+    X0, T = max(0, int(x0)), max(0, int(t))
+    X1, B = min(W, int(np.ceil(x1)) + 1), min(H, int(np.ceil(b)) + 1)
+    if X1 <= X0 or B <= T:
+        return None
+    sub = ink[T:B, X0:X1]
+    cols, rows = np.flatnonzero(sub.any(axis=0)), np.flatnonzero(sub.any(axis=1))
+    if not len(cols):
+        return None
+    return X0 + cols[0], T + rows[0], X0 + cols[-1] + 1, T + rows[-1] + 1
+
+
+def _long_runs(ink: np.ndarray, min_len: int) -> np.ndarray:
+    """Mask of pixels in horizontal runs of ink at least `min_len` long."""
+    out = np.zeros_like(ink)
+    for y in np.flatnonzero(ink.sum(axis=1) >= min_len):
+        s, e = _runs_1d(ink[y], min_len)
+        for a, b in zip(s, e):
+            out[y, a:b] = True
+    return out
+
+
+def _text_ink(ink: np.ndarray, min_len: int) -> np.ndarray:
+    """Ink without drawn rules (long horizontal or vertical runs)."""
+    return ink & ~_long_runs(ink, min_len) & ~_long_runs(ink.T, min_len).T
+
+
+def _tight_words(img: np.ndarray, lines, scale: float):
+    """OCR boxes are loose (the text detector pads them on every side), which
+    hides the gaps between cells. Shrink each word to its ink, and give every
+    word on a line the line's ink height, padded like a font box (the PDF
+    text layer's words are one font size tall)."""
+    ink = _text_ink(img < INK, max(8, int(RULE_MIN * scale / 2)))
+    out = []
+    for lbox, words in lines:
+        le = _ink_extent(ink, *lbox)
+        if le is None:
+            continue
+        h = le[3] - le[1]
+        top, bot = le[1] - 0.15 * h, le[3] + 0.1 * h
+        for x0, t, x1, b, text in words:
+            e = _ink_extent(ink, x0 - 1, lbox[1], x1 + 1, lbox[3])
+            if e is not None:
+                x0, x1 = e[0], e[2]
+            out.append((x0, top, x1, bot, text))
+    return out
+
+
+def _words_rapidocr(img: np.ndarray, scale: float):
+    eng = _rapidocr()
+    rgb = np.repeat(img[..., None], 3, axis=2)
+    res = eng(rgb, return_word_box=True)
+    if res is None or res.txts is None:
+        return []
+    lines = []
+    wres = getattr(res, "word_results", None) or [None] * len(res.txts)
+    for txt, box, words in zip(res.txts, res.boxes, wres):
+        box = np.asarray(box)
+        lbox = (box[:, 0].min(), box[:, 1].min(), box[:, 0].max(), box[:, 1].max())
+        ws = []
+        if not words:
+            ws = _split_line(txt, *lbox)
+        else:  # word_results splits Latin text at spaces
+            for wt, _, wb in words:
+                wb = np.asarray(wb)
+                if wt.strip():
+                    ws += _split_line(wt.strip(), wb[:, 0].min(), lbox[1], wb[:, 0].max(), lbox[3])
+        lines.append((lbox, ws))
+    return _tight_words(img, lines, scale)
+
+
+def _words_tesseract(img: np.ndarray, scale: float):
+    try:
+        import pytesseract
+    except ImportError as e:  # pragma: no cover
+        raise ImportError("engine='tesseract' needs pytesseract and the Tesseract program") from e
+    d = pytesseract.image_to_data(img, config=TESSERACT_CONFIG,
+                                  output_type=pytesseract.Output.DICT)
+    out = []
+    for t, x, y, w, h, c in zip(d["text"], d["left"], d["top"], d["width"], d["height"], d["conf"]):
+        t = (t or "").strip()
+        if t and float(c) >= 0:
+            out.append((x, y, x + w, y + h, t))
+    return out
+
+
+def image_words(r: Raster, engine: str = "rapidocr") -> list[Word]:
+    """OCR words of the image, in page points."""
+    if engine not in ENGINES:
+        raise ValueError(f"engine must be one of {ENGINES}, not {engine!r}")
+    if r.img.size == 0 or r.img.shape[0] < 8 or r.img.shape[1] < 8:
+        return []
+    raw = (_words_rapidocr if engine == "rapidocr" else _words_tesseract)(r.img, r.scale)
+    words = []
+    for x0, t, x1, b, text in raw:
+        X0, T, X1, B = r.to_page(float(x0), float(t), float(x1), float(b))
+        words.append(Word(X0, T, X1, B, text, True))
+    words.sort(key=lambda w: (round(w.top), w.x0))
+    return words
+
+
+def read_raster(r: Raster, engine: str = "rapidocr"):
+    """(words, hsegs, vsegs) read from an image."""
+    hs, vs = image_rules(r)
+    return image_words(r, engine), hs, vs
+
+
+# ------------------------------------------------------------- page building
+def page_from_image(doc: pdfium.PdfDocument, index: int, box=None, dpi: int = DPI,
+                    engine: str = "rapidocr") -> PageData:
+    """A `PageData` read from the rendered page (or only `box`), ignoring the
+    text layer and the drawing commands."""
+    page = doc[index]
+    try:
+        x0, y0, x1, y1 = visible_box(page)
+        rot = page.get_rotation()
+    finally:
+        page.close()
+    r = render(doc, index, box, dpi)
+    words, hs, vs = read_raster(r, engine)
+    return PageData(x1 - x0, y1 - y0, words=words, hsegs=hs, vsegs=vs,
+                    n_chars=sum(len(w.text) for w in words), n_images=1, rotation=rot)
+
+
+def picture_boxes(doc: pdfium.PdfDocument, index: int, min_area: float = 0.02):
+    """Boxes (points, visible page top-left) of the image objects on a page
+    covering at least `min_area` of it."""
+    page = doc[index]
+    try:
+        vx0, vy0, vx1, vy1 = visible_box(page)
+        pw, ph = vx1 - vx0, vy1 - vy0
+        out = []
+        L, B, R, T = (ctypes.c_float() for _ in range(4))
+
+        def walk(objs, depth=0):
+            for obj in objs:
+                typ = pr.FPDFPageObj_GetType(obj)
+                if typ == pr.FPDF_PAGEOBJ_IMAGE:
+                    if pr.FPDFPageObj_GetBounds(obj, L, B, R, T):
+                        out.append((L.value, B.value, R.value, T.value))
+                elif typ == pr.FPDF_PAGEOBJ_FORM and depth < 8:
+                    k = pr.FPDFFormObj_CountObjects(obj)
+                    walk((pr.FPDFFormObj_GetObject(obj, j) for j in range(k)), depth + 1)
+
+        raw = page.raw
+        walk(pr.FPDFPage_GetObject(raw, j) for j in range(pr.FPDFPage_CountObjects(raw)))
+    finally:
+        page.close()
+    boxes = []
+    for l, b, r_, t in out:
+        x0, x1 = max(0.0, l - vx0), min(pw, r_ - vx0)
+        top, bot = max(0.0, ph - (t - vy0)), min(ph, ph - (b - vy0))
+        if x1 > x0 and bot > top and (x1 - x0) * (bot - top) >= min_area * pw * ph:
+            boxes.append((x0, top, x1, bot))
+    return boxes
+
+
+def _inside(w: Word, box, pad: float = 1.0) -> bool:
+    cx, cy = (w.x0 + w.x1) / 2, (w.top + w.bottom) / 2
+    return box[0] - pad <= cx <= box[2] + pad and box[1] - pad <= cy <= box[3] + pad
+
+
+def _looks_like_text(r: Raster) -> bool:
+    """Cheap check before OCR: a picture of a table or text is mostly light
+    background with a little dark ink; photos and maps are not."""
+    a = r.img
+    if a.size == 0:
+        return False
+    light = (a > 200).mean()
+    ink = (a < INK).mean()
+    return light > 0.6 and 0.003 < ink < 0.3
+
+
+def needs_image(pd: PageData, doc: pdfium.PdfDocument, index: int):
+    """Areas of the page whose words must come from pixels: the whole page
+    when it has (almost) no text layer but shows pictures, else pictures that
+    carry no text of their own. Returns a list of boxes; [] means none."""
+    if pd.n_images == 0:
+        return []
+    if len(pd.words) < 5:
+        return [(0.0, 0.0, pd.width, pd.height)]
+    out = []
+    for b in picture_boxes(doc, index):
+        if not any(_inside(w, b) for w in pd.words):
+            out.append(b)
+    # a picture covering nearly the whole page under a thin text layer (an
+    # OCR'd scan whose text is kept) is left alone: it already has words
+    return out
+
+
+def add_image_words(pd: PageData, doc: pdfium.PdfDocument, index: int, boxes,
+                    dpi: int = DPI, engine: str = "rapidocr") -> PageData:
+    """Read each box from pixels and add its words and rules to `pd`."""
+    for b in boxes:
+        if not _looks_like_text(render(doc, index, b, 50, pad=0.0)):
+            continue
+        r = render(doc, index, b, dpi, pad=0.0)
+        words, hs, vs = read_raster(r, engine)
+        pd.words.extend(words)
+        pd.hsegs.extend(hs)
+        pd.vsegs.extend(vs)
+        pd.n_chars += sum(len(w.text) for w in words)
+    if boxes:
+        pd.words.sort(key=lambda w: (round(w.top), w.x0))
+    return pd
+
+
+def table_pages(doc: pdfium.PdfDocument, index: int, pd: PageData, boxes, dpi: int = DPI,
+                engine: str = "rapidocr", pad: float = 4.0) -> list[PageData]:
+    """For each box, a copy of `pd` whose words and rules inside the box come
+    from the rendered page instead of the PDF. The area covering all boxes
+    is rendered and read once."""
+    boxes = [tuple(b) for b in boxes]
+    if not boxes:
+        return []
+    union = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+             max(b[2] for b in boxes), max(b[3] for b in boxes))
+    r = render(doc, index, union, dpi, pad=pad)
+    words, hs, vs = read_raster(r, engine)
+    out = []
+    for b in boxes:
+        area = (b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad)
+
+        def seg_in(s, area=area):
+            return area[0] <= (s[0] + s[2]) / 2 <= area[2] and area[1] <= (s[1] + s[3]) / 2 <= area[3]
+
+        out.append(PageData(
+            pd.width, pd.height,
+            words=[w for w in pd.words if not _inside(w, area, 0.0)]
+            + [w for w in words if _inside(w, area, 0.0)],
+            hsegs=[s for s in pd.hsegs if not seg_in(s)] + [s for s in hs if seg_in(s)],
+            vsegs=[s for s in pd.vsegs if not seg_in(s)] + [s for s in vs if seg_in(s)],
+            n_chars=pd.n_chars, n_images=pd.n_images, rotation=pd.rotation))
+    return out
+
+
+def table_page(doc: pdfium.PdfDocument, index: int, pd: PageData, box, dpi: int = DPI,
+               engine: str = "rapidocr", pad: float = 4.0) -> PageData:
+    """A copy of `pd` whose words and rules inside `box` come from the
+    rendered table area instead of the PDF."""
+    return table_pages(doc, index, pd, [box], dpi, engine, pad)[0]
+
+
+# ------------------------------------------------------------------ one entry
+WORDS = ("pdf", "auto", "image", "scan")
+
+
+def read_page(doc: pdfium.PdfDocument, index: int, words: str = "auto",
+              engine: str = "rapidocr", dpi: int = DPI) -> PageData:
+    """Load page `index` (0-based) for table finding.
+
+    words="pdf"   the text layer only (no OCR);
+    words="auto"  the text layer, plus OCR of a page with no text layer (a
+                  scan) and of pictures that carry no text;
+    words="image" as "auto"; the caller also rebuilds each table from its
+                  rendered area (`table_page`);
+    words="scan"  ignore the text layer and the drawing commands and read
+                  the whole rendered page, as if it were scanned.
+    """
+    from .loader import load_pdfium
+    if words not in WORDS:
+        raise ValueError(f"words must be one of {WORDS}, not {words!r}")
+    if words == "scan":
+        return page_from_image(doc, index, None, dpi, engine)
+    pd = load_pdfium(doc, index)
+    if words in ("auto", "image"):
+        areas = needs_image(pd, doc, index)
+        if areas:
+            add_image_words(pd, doc, index, areas, dpi, engine)
+    return pd

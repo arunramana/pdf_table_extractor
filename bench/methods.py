@@ -24,6 +24,7 @@ class Docs:
     def __init__(self, path: str):
         self.path = path
         self._plumber = self._pdfium = self._mupdf = None
+        self._page_cache: dict = {}
 
     @property
     def plumber(self):
@@ -109,14 +110,26 @@ def m_nn(docs, i, extra):
     return boxes
 
 
+def load_page(docs, i):
+    """The page as the shipped code reads it; TABLEFIND_WORDS picks where the
+    words come from (pdf, auto, image or scan; default pdf). Kept per page so
+    the rows-and-columns step does not OCR it a second time."""
+    import os
+    from tablefind.ocr import read_page
+    key = (docs.path, i)
+    if docs._page_cache.get("key") != key:
+        words = os.environ.get("TABLEFIND_WORDS", "pdf")
+        docs._page_cache = {"key": key, "pd": read_page(docs.pdfium, i, words)}
+    return docs._page_cache["pd"]
+
+
 def m_align_nn(docs, i, extra):
     """Hybrid: alignment/MDL candidates and net boxes pooled, each described
     by the alignment features plus what the net thinks of that box. The
     LightGBM rescorer (align_nn_lgbm) picks among them."""
-    from tablefind.loader import load_pdfium
     from tablefind.pipeline import hybrid_candidates
     t0 = time.perf_counter()
-    pd = load_pdfium(docs.pdfium, i)
+    pd = load_page(docs, i)
     t1 = time.perf_counter()
     out = hybrid_candidates(pd, _net())
     extra["align_nn_load_ms"] = (t1 - t0) * 1000
