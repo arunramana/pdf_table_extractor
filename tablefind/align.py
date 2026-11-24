@@ -76,7 +76,8 @@ def _clean_line(ln: list[Word]) -> list[Word]:
             continue
         if out and out[-1].text in CURRENCY and w.x0 - out[-1].x1 < 12:
             p = out.pop()
-            w = Word(p.x0, min(p.top, w.top), w.x1, max(p.bottom, w.bottom), p.text + w.text)
+            w = Word(p.x0, min(p.top, w.top), w.x1, max(p.bottom, w.bottom), p.text + w.text,
+                     w.ocr, w.base, w.asc)
         out.append(w)
     return out
 

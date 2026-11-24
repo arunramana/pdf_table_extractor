@@ -27,6 +27,8 @@ class Word:
     bottom: float
     text: str
     ocr: bool = False      # read from the rendered image, not the text layer
+    base: float | None = None  # OCR only: baseline of the word's line
+    asc: float | None = None   # OCR only: line's ink height above the baseline
 
 
 @dataclass

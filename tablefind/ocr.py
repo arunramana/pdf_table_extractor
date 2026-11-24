@@ -46,6 +46,7 @@ MIN_SKEW = 0.15      # ...and smallest tilt corrected; straighter pages are left
 SPECK = 3            # ink specks of at most this many pixels (at DPI) are noise
 BAND_MIN = 3         # a pixel row (at DPI) is part of a text line with this much ink
 BAND_GAP = 0.5       # ...and the line's rows may break for at most this (points)
+BASE_DENSE = 0.5     # rows with this share of a line's densest row lie above the baseline
 ENGINES = ("rapidocr", "tesseract")
 # OCR threads; 0 lets onnxruntime use every core. The benchmark sets 1 per worker.
 THREADS = int(os.environ.get("TABLEFIND_OCR_THREADS", "0"))
@@ -338,12 +339,46 @@ def _tight_words(img: np.ndarray, lines, scale: float):
             continue
         h = band[1] - band[0]
         top, bot = band[0] - 0.15 * h, band[1] + 0.1 * h
+        base, asc = _baseline(ink, cbox, band, scale)
         for x0, t, x1, b, text in words:
             e = _ink_extent(ink, x0 - 1, band[0], x1 + 1, band[1] - 1)
             if e is not None:
                 x0, x1 = e[0], e[2]
-            out.append((x0, top, x1, bot, text))
+            out.append((x0, top, x1, bot, text, base, asc))
     return out
+
+
+def _baseline(ink: np.ndarray, box, band, scale: float):
+    """(baseline, ink height above it) of a text line, in pixels. Most of a
+    line's ink lies between the x-height and the baseline (descenders are
+    sparse), so the baseline is the bottom of the dense rows of its ink band:
+    rows with at least BASE_DENSE of the band's densest row. Only the band
+    counts, so a neighbouring line's ink caught in the box is left out. The ink above
+    is followed up from there through any row with ink, even a faint one:
+    thin ascenders and capitals can fall below the band's BAND_MIN."""
+    H, W = ink.shape
+    X0, X1 = max(0, int(box[0])), min(W, int(np.ceil(box[2])) + 1)
+    T = max(0, int(box[1]))
+    prof = ink[T:band[1], X0:X1].sum(axis=1)
+    if X1 <= X0 or not prof.any():
+        return float(band[1]), float(band[1] - band[0])
+    inb = prof[band[0] - T:]
+    inb = inb[inb > 0]
+    if not inb.size:
+        return float(band[1]), float(band[1] - band[0])
+    dense = np.flatnonzero(prof >= BASE_DENSE * inb.max())
+    dense = dense[dense >= band[0] - T]
+    base, top = dense[-1] + 1, dense[0]
+    gap = max(1, int(round(BAND_GAP * scale)))
+    k = top - 1
+    while k >= 0:
+        if prof[k] > 0:
+            top, k = k, k - 1
+        elif k - gap >= 0 and prof[max(0, k - gap):k].any():
+            k -= 1
+        else:
+            break
+    return float(T + base), float(base - top)
 
 
 def _words_rapidocr(img: np.ndarray, scale: float):
@@ -392,9 +427,12 @@ def image_words(r: Raster, engine: str = "rapidocr") -> list[Word]:
         return []
     raw = (_words_rapidocr if engine == "rapidocr" else _words_tesseract)(r.img, r.scale)
     words = []
-    for x0, t, x1, b, text in raw:
+    for x0, t, x1, b, text, *bl in raw:
         X0, T, X1, B = r.to_page(float(x0), float(t), float(x1), float(b))
-        words.append(Word(X0, T, X1, B, text, True))
+        base = asc = None
+        if bl:  # baseline and ink height above it (rapidocr)
+            base, asc = r.top + bl[0] / r.scale, bl[1] / r.scale
+        words.append(Word(X0, T, X1, B, text, True, base, asc))
     words.sort(key=lambda w: (round(w.top), w.x0))
     return words
 

@@ -173,3 +173,22 @@ def test_noisy_scan_word_boxes():
     tables = find_tables(buf.getvalue())
     assert len(tables) == 1 and tables[0].source == "image"
     assert tables[0].rows == find_tables(SAMPLE, pages=[1])[0].rows
+
+
+def test_ocr_font_boxes():
+    """OCR words are re-boxed one font size tall on their baseline for rows
+    and columns, so a wrapped cell's lines are evenly spaced whatever their
+    letters (a line without descenders used to look further away)."""
+    from tablefind.loader import Word
+    from tablefind.structure_learned import ASC, _font_boxes
+    # 10 pt text, lines 12 pt apart; ink boxes differ (descenders or not)
+    lines = [[Word(0, 100, 30, 107.2, "Time", True, 107.2, 7.2)],
+             [Word(0, 112, 30, 121.5, "taken", True, 119.2, 7.2)],
+             [Word(0, 124, 30, 131.2, "to", True, 131.2, 7.2 * 0.9)],
+             [Word(40, 100, 60, 107.2, "12", False)]]
+    out = _font_boxes(lines)
+    size = 7.2 / ASC
+    assert abs(out[0][0].bottom - out[0][0].top - size) < 1e-6
+    gaps = [out[k + 1][0].top - out[k][0].bottom for k in range(2)]
+    assert abs(gaps[0] - gaps[1]) < 1e-6
+    assert out[3][0] is lines[3][0]   # text-layer words are left alone
