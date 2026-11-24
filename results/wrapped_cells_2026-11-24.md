@@ -53,7 +53,7 @@ Real scans gain another 0.035.
 
 Dev pages (used to choose between versions): clean 0.829 → 0.839, good 0.830 → 0.840,
 typical 0.818 → 0.832, poor 0.706 → 0.709. Detection (Raw F1) is unchanged on every benchmark set. On the dev pages one ICDAR table
-("good") is now cut shorter at the bottom when a footnote is trimmed off, and misses IoU 0.5.
+("good") now misses IoU 0.5: the box is trimmed differently after rows change.
 
 **Digital PDFs** (text layer, `data/manifest_struct.jsonl`, dev pages left out): identical
 to main. BRGM 0.797, FinTabNet 0.892, ICDAR 0.839.
