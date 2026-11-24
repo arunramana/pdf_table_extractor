@@ -11,12 +11,14 @@ training pages kept apart from the benchmark (train/train_structure.py).
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from statistics import median
 
 from .align import _clean_line, signatures
 from .layout import text_lines
+from .loader import Word
 
 COLS_MODEL = Path(__file__).with_name("structure_cols_lgbm.txt")
 ROWS_MODEL = Path(__file__).with_name("structure_rows_lgbm.txt")
@@ -27,14 +29,53 @@ _MODELS = None
 SP_MAX = 0.25
 
 
+# OCR words are as tall as their line's ink, so a line without descenders
+# (or ascenders) is shorter than one with them, and the gap between a cell's
+# wrapped lines looks like a row break (results/ocr_noise_2026-11-23.md).
+# For rows and columns, OCR words get the text layer's boxes instead: one
+# font size tall, ending 0.2 font sizes below the baseline (loader.py). The
+# font size comes from the table's median ink height above the baseline,
+# which is ASC of the font size (0.716 measured on clean renders of the dev
+# pages; the baseline itself matched the text layer's to 1%).
+FONT_BOXES = os.environ.get("TABLEFIND_FONT_BOXES", "1") != "0"
+ASC = 0.72
+
+
+def _font_boxes(lines):
+    """Lines with their OCR words re-boxed one font size tall on the line's
+    median baseline (a scan's leftover tilt, or one misread word, then does
+    not make a line taller). Lines are grouped first, from the ink boxes, so
+    this never joins lines. Text-layer words are left alone."""
+    asc = [w.asc for ln in lines for w in ln if w.base is not None and w.asc > 0]
+    if not asc:
+        return lines
+    size = median(asc) / ASC
+    out = []
+    for ln in lines:
+        bl = [w.base for w in ln if w.base is not None]
+        mid = median(bl) if bl else None
+        row = []
+        for w in ln:
+            if w.base is not None:
+                bot = mid + 0.2 * size
+                w = Word(w.x0, bot - size, w.x1, bot, w.text, True, w.base, w.asc)
+            row.append(w)
+        out.append(row)
+    return out
+
+
 def prep(pd, box):
     """Words, lines, cells and rules of one table box."""
     from .structure import _drop_spaced_leaders, _rules_in, _words_in
     words = _words_in(pd, box)
     if not words:
         return None
+    lines = text_lines(words)
+    if FONT_BOXES:
+        lines = _font_boxes(lines)
+        words = [w for ln in lines for w in ln]
     lh = median(w.bottom - w.top for w in words) or 10.0
-    lines = [ln for ln in (_clean_line(_drop_spaced_leaders(ln)) for ln in text_lines(words)) if ln]
+    lines = [ln for ln in (_clean_line(_drop_spaced_leaders(ln)) for ln in lines) if ln]
     if not lines:
         return None
     sigs = signatures(lines, lh, sp_max=SP_MAX * lh)
