@@ -110,28 +110,38 @@ def m_nn(docs, i, extra):
     return boxes
 
 
-def load_page(docs, i):
-    """The page as the shipped code reads it; TABLEFIND_WORDS picks where the
+def load_views(docs, i):
+    """The page as the shipped code reads it, one view for each direction its
+    text runs in (tablefind.ocr.read_views); TABLEFIND_WORDS picks where the
     words come from (pdf, auto, image or scan; default pdf). Kept per page so
     the rows-and-columns step does not OCR it a second time."""
     import os
-    from tablefind.ocr import read_page
+    from tablefind.ocr import read_views
     key = (docs.path, i)
     if docs._page_cache.get("key") != key:
         words = os.environ.get("TABLEFIND_WORDS", "pdf")
-        docs._page_cache = {"key": key, "pd": read_page(docs.pdfium, i, words)}
-    return docs._page_cache["pd"]
+        docs._page_cache = {"key": key, "views": read_views(docs.pdfium, i, words)}
+    return docs._page_cache["views"]
+
+
+def load_page(docs, i):
+    """The main view of `load_views`."""
+    return load_views(docs, i)[0]
 
 
 def m_align_nn(docs, i, extra):
     """Hybrid: alignment/MDL candidates and net boxes pooled, each described
     by the alignment features plus what the net thinks of that box. The
-    LightGBM rescorer (align_nn_lgbm) picks among them."""
-    from tablefind.pipeline import hybrid_candidates
+    LightGBM rescorer (align_nn_lgbm) picks among them. Candidates of every
+    view of the page are pooled, with boxes on the page; `docs._page_cache
+    ["where"]` keeps each one's (view index, box in the view)."""
+    from tablefind.pipeline import view_candidates
     t0 = time.perf_counter()
-    pd = load_page(docs, i)
+    views = load_views(docs, i)
     t1 = time.perf_counter()
-    out = hybrid_candidates(pd, _net())
+    cands = view_candidates(views, _net())
+    out = [(pb, s, f) for _, _, pb, s, f in cands]
+    docs._page_cache["where"] = [(vi, b) for vi, b, _, _, _ in cands]
     extra["align_nn_load_ms"] = (t1 - t0) * 1000
     extra["align_nn_guess_ms"] = (time.perf_counter() - t1) * 1000
     extra["align_nn_cands"] = out

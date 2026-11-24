@@ -25,6 +25,16 @@ from pathlib import Path
 import pypdfium2 as pdfium
 
 
+def shown_to_page(box, rot: int, pw: float, ph: float) -> list:
+    """A box on the page as shown (turned clockwise by /Rotate `rot`, pw x ph
+    points) in the page's own frame, the frame the answer key uses."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tablefind.orient import box_to_page, size
+    k = (4 - (rot // 90) % 4) % 4   # /Rotate turns clockwise; views turn counter-clockwise
+    return list(box_to_page(box, k, *size(k, pw, ph)))
+
+
 def voc_set(root: Path, name: str, out_dir: Path):
     rows = []
     pdfs = {p.stem: p for p in (root / "pdfs").glob("*.pdf")}
@@ -43,9 +53,8 @@ def voc_set(root: Path, name: str, out_dir: Path):
         if page0 >= len(sizes[doc]):
             missing += 1
             continue
+        # the images are of the page as shown (turned by /Rotate); get_size() is that size
         (pw, ph), rot = sizes[doc][page0]
-        if rot in (90, 270):
-            pw, ph = ph, pw
         t = ET.parse(xml).getroot()
         iw = float(t.find("size/width").text)
         ih = float(t.find("size/height").text)
@@ -56,7 +65,7 @@ def voc_set(root: Path, name: str, out_dir: Path):
                 continue
             bb = obj.find("bndbox")
             x0, y0, x1, y1 = (float(bb.find(k).text) for k in ("xmin", "ymin", "xmax", "ymax"))
-            tables.append([x0 * sx, y0 * sy, x1 * sx, y1 * sy])
+            tables.append(shown_to_page([x0 * sx, y0 * sy, x1 * sx, y1 * sy], rot, pw, ph))
         rows.append({"dataset": name, "pdf": str(Path(pdfs[doc]).resolve().relative_to(out_dir.resolve())).replace("\\", "/"),
                      "page": page0 + 1, "group": f"{name}:{doc}", "tables": tables,
                      "rotation": rot})

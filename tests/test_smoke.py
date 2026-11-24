@@ -192,3 +192,96 @@ def test_ocr_font_boxes():
     gaps = [out[k + 1][0].top - out[k][0].bottom for k in range(2)]
     assert abs(gaps[0] - gaps[1]) < 1e-6
     assert out[3][0] is lines[3][0]   # text-layer words are left alone
+
+
+# ------------------------------------------------------ sideways and upside down
+def _turned_pdf(k: int, src=SAMPLE2, rotate: int = 0) -> bytes:
+    """Page 1 of `src` with its content turned by k quarter turns
+    counter-clockwise on a page that fits it (and /Rotate `rotate`)."""
+    import io
+    import pypdfium2 as pdfium
+    s = pdfium.PdfDocument(str(src))
+    w, h = s[0].get_size()
+    d = pdfium.PdfDocument.new()
+    W, H = (h, w) if k % 2 else (w, h)
+    page = d.new_page(W, H)
+    po = d.page_as_xobject(0, d) if False else s.page_as_xobject(0, d).as_pageobject()
+    shift = {0: (0, 0), 1: (h, 0), 2: (w, h), 3: (0, w)}[k]
+    po.transform(pdfium.PdfMatrix().rotate(90 * k, ccw=True).translate(*shift))
+    page.insert_obj(po)
+    if rotate:
+        page.set_rotation(rotate)
+    page.gen_content()
+    buf = io.BytesIO()
+    d.save(buf)
+    return buf.getvalue()
+
+
+def test_orient_boxes():
+    """Boxes and points turned into a view and back land where they started."""
+    from tablefind.orient import back, box_to_page, box_to_view, fwd, turn_of_direction
+    b = (10.0, 20.0, 50.0, 30.0)
+    for k in range(4):
+        assert box_to_page(box_to_view(b, k, 600, 800), k, 600, 800) == b
+        x, y = fwd(k, 600, 800)(10, 20)
+        assert back(k, 600, 800)(x, y) == (10, 20)
+    # text running up (PDF y up) is read turned clockwise: three quarter turns
+    assert [turn_of_direction(*d) for d in ((1, 0), (0, 1), (-1, 0), (0, -1))] == [0, 3, 2, 1]
+
+
+def test_turned_pages():
+    """A table turned sideways or upside down on its page reads the same as
+    upright, with its box on the turned page."""
+    from tablefind.orient import box_to_view
+    ref = find_tables(SAMPLE2)
+    for k in (1, 2, 3):
+        tables = find_tables(_turned_pdf(k))
+        assert [t.rows for t in tables] == [t.rows for t in ref], k
+        assert {t.rotation for t in tables} == {(360 - 90 * k) % 360}
+        import pypdfium2 as pdfium
+        w, h = pdfium.PdfDocument(str(SAMPLE2))[0].get_size()
+        for t, r in zip(tables, ref):
+            want = box_to_view(r.box, k, w, h)
+            assert max(abs(a - b) for a, b in zip(t.box, want)) < 1.0, (k, t.box, want)
+    # a landscape page: content turned, /Rotate shows it upright
+    tables = find_tables(_turned_pdf(1, rotate=90))
+    assert [t.rows for t in tables] == [t.rows for t in ref]
+
+
+def test_sideways_table_beside_upright():
+    """An upright table and a sideways one on the same page are both read."""
+    import io
+    import pypdfium2 as pdfium
+    s = pdfium.PdfDocument(str(SAMPLE2))
+    w, h = s[0].get_size()
+    d = pdfium.PdfDocument.new()
+    page = d.new_page(w + h, h)
+    page.insert_obj(s.page_as_xobject(0, d).as_pageobject())
+    po = s.page_as_xobject(0, d).as_pageobject()
+    po.transform(pdfium.PdfMatrix().rotate(90, ccw=True).translate(w + h, 0))
+    page.insert_obj(po)
+    page.gen_content()
+    buf = io.BytesIO()
+    d.save(buf)
+    tables = find_tables(buf.getvalue())
+    ref = [t.rows for t in find_tables(SAMPLE2)]
+    up = [t.rows for t in tables if t.rotation == 0]
+    side = [t.rows for t in tables if t.rotation == 270]
+    assert up == ref and side == ref
+
+
+def test_sideways_scan():
+    """A sideways scan is turned upright before OCR."""
+    if not _have_ocr():
+        return
+    import io
+    import pypdfium2 as pdfium
+    from PIL import Image
+    page = pdfium.PdfDocument(str(SAMPLE))[0]
+    img = page.render(scale=200 / 72, grayscale=True).to_pil().convert("L")
+    for turn in (Image.ROTATE_90, Image.ROTATE_180):
+        buf = io.BytesIO()
+        img.transpose(turn).save(buf, "PDF", resolution=200.0)
+        tables = find_tables(buf.getvalue())
+        assert len(tables) == 1 and tables[0].source == "image"
+        assert tables[0].rows == find_tables(SAMPLE, pages=[1])[0].rows

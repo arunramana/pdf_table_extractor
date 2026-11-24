@@ -22,7 +22,8 @@ import pypdfium2 as pdfium
 
 from .loader import PageData
 from .nn import TableNet
-from .pipeline import hybrid_candidates, select
+from .orient import view_box_to_page
+from .pipeline import select, view_candidates, wrong_way
 from .structure import read_table, to_html
 
 RESCORER_PATH = Path(__file__).with_name("rescorer_lgbm.txt")
@@ -40,6 +41,10 @@ class Table:
     cells: list[list[tuple[str, int, int]]] = field(repr=False, default_factory=list)
     """Grid of rows; each cell is (text, colspan, rowspan). As in HTML, a cell
     covered by a rowspan from the row above is not repeated in its own row."""
+    rotation: int = 0
+    """Degrees (0, 90, 180 or 270, counter-clockwise) the table was turned to
+    read it upright: 0 for a table whose text runs across the page as
+    stored, 90 or 270 for a sideways one, 180 for one upside down."""
 
     @property
     def html(self) -> str:
@@ -114,38 +119,62 @@ class TableFinder:
         structure_learned.models()  # load once here, not inside the first table
 
     def find_on_page(self, pd: PageData) -> list[tuple[tuple, float]]:
-        """Final (box, score) pairs on one loaded page, best first."""
+        """Final (box, score) pairs on one loaded page (or view), best first."""
+        return [(b, s) for _, b, s in self.find_in_views([pd])]
+
+    def find_in_views(self, views: Sequence[PageData]) -> list[tuple[int, tuple, float]]:
+        """Final tables over the views of one page (`ocr.read_views`), as
+        (view index, box in that view, score), best first. Candidates of
+        every view are pooled and compared on the page."""
+        preds, where = [], []
         if self.method == "nn":
-            preds, _ = self.net.boxes(pd)
+            bad = wrong_way(views)
+            for vi, pd in enumerate(views):
+                for b, s in self.net.boxes(pd)[0]:
+                    pb = view_box_to_page(pd, b)
+                    if not bad(vi, pb):
+                        preds.append((pb, s))
+                        where.append((vi, b))
         else:
-            cands = hybrid_candidates(pd, self.net)
+            cands = view_candidates(views, self.net)
             if not cands:
                 return []
             import numpy as np
-            prob = self._rescorer.predict(np.array([f for _, _, f in cands]))
-            preds = [(b, float(p)) for (b, _, _), p in zip(cands, prob)]
+            prob = self._rescorer.predict(np.array([c[4] for c in cands]))
+            preds = [(c[2], float(p)) for c, p in zip(cands, prob)]
+            where = [(c[0], c[1]) for c in cands]
         keep = select(preds, self.min_score)
-        return sorted((preds[k] for k in keep), key=lambda x: -x[1])
+        out = [(where[k][0], where[k][1], preds[k][1]) for k in keep]
+        return sorted(out, key=lambda x: -x[2])
 
     def load(self, doc: pdfium.PdfDocument, pno: int) -> PageData:
-        """Page `pno` (1-based) read as `self.words` says."""
-        from .ocr import read_page
-        return read_page(doc, pno - 1, self.words, self.ocr_engine, self.dpi)
+        """Page `pno` (1-based) read as `self.words` says (its main view)."""
+        return self.load_views(doc, pno)[0]
+
+    def load_views(self, doc: pdfium.PdfDocument, pno: int) -> list[PageData]:
+        """Page `pno` (1-based) read as `self.words` says: one view for each
+        direction its text runs in, the main one first (`ocr.read_views`)."""
+        from .ocr import read_views
+        return read_views(doc, pno - 1, self.words, self.ocr_engine, self.dpi)
 
     def find_on_loaded(self, doc: pdfium.PdfDocument, pno: int, pd: Optional[PageData] = None) -> list[Table]:
         """Tables on page `pno` (1-based) of an open document."""
         from .ocr import table_pages
-        if pd is None:
-            pd = self.load(doc, pno)
-        found = self.find_on_page(pd)
-        srcs = [pd] * len(found)
-        if self.words == "image" and found:   # render the tables' area once, read it
-            srcs = table_pages(doc, pno - 1, pd, [b for b, _ in found], self.dpi, self.ocr_engine)
+        views = self.load_views(doc, pno) if pd is None else [pd]
+        found = self.find_in_views(views)
+        srcs = [views[vi] for vi, _, _ in found]
+        if self.words == "image" and found:   # render the tables' area once per view, read it
+            for vi in sorted({vi for vi, _, _ in found}):
+                idx = [i for i, f in enumerate(found) if f[0] == vi]
+                for i, src in zip(idx, table_pages(doc, pno - 1, views[vi], [found[i][1] for i in idx],
+                                                   self.dpi, self.ocr_engine)):
+                    srcs[i] = src
         out = []
-        for (box, score), src in zip(found, srcs):
+        for (vi, box, score), src in zip(found, srcs):
             tbox, grid = read_table(src, box)
             how = "image" if _mostly_ocr(src, tbox) else "pdf"
-            out.append(Table(pno, tuple(tbox), score, how, grid))
+            out.append(Table(pno, tuple(view_box_to_page(src, tbox)), score, how, grid,
+                             90 * views[vi].turn))
         return out
 
     def find(self, pdf: PdfSource, pages: Optional[Iterable[int]] = None) -> list[Table]:

@@ -18,16 +18,26 @@ from .api import METHODS, TableFinder
 from .ocr import ENGINES, WORDS
 
 
-def render_area(doc: pdfium.PdfDocument, pno: int, box, pad: float, dpi: int, out_png: Path) -> None:
-    """Rasterise only `box` (points from the visible page's top-left) of page `pno`."""
+def render_area(doc: pdfium.PdfDocument, pno: int, box, pad: float, dpi: int, out_png: Path,
+                rotation: int = 0) -> None:
+    """Rasterise only `box` (points from the visible page's top-left, in the
+    page's own frame) of page `pno`, turned by `rotation` degrees
+    counter-clockwise so a sideways table comes out upright."""
+    from .loader import visible_box
     page = doc[pno - 1]
     try:
-        w, h = page.get_size()
-        x0, top = max(0.0, box[0] - pad), max(0.0, box[1] - pad)
-        x1, bot = min(w, box[2] + pad), min(h, box[3] + pad)
-        # pdfium's crop is how much to cut from (left, bottom, right, top)
-        bmp = page.render(scale=dpi / 72, crop=(x0, h - bot, w - x1, top))
-        bmp.to_pil().save(out_png)
+        x0, y0, x1, y1 = visible_box(page)
+        w, h = x1 - x0, y1 - y0
+        rot = page.get_rotation() % 360
+        bx0, top = max(0.0, box[0] - pad), max(0.0, box[1] - pad)
+        bx1, bot = min(w, box[2] + pad), min(h, box[3] + pad)
+        s = dpi / 72
+        # undo the page's /Rotate, so the image is in the page's own frame
+        img = page.render(scale=s, rotation=(360 - rot) % 360).to_pil()
+        img = img.crop((int(bx0 * s), int(top * s), int(bx1 * s + 0.999), int(bot * s + 0.999)))
+        if rotation % 360:
+            img = img.rotate(rotation, expand=True)
+        img.save(out_png)
     finally:
         page.close()
 
@@ -66,16 +76,18 @@ def main(argv=None) -> int:
             rows = len(t.cells)
             cols = max((len(r) for r in t.rows), default=0)
             src = " (from image)" if t.source == "image" else ""
+            src += f" (turned {t.rotation} degrees)" if t.rotation else ""
             print(f"page {t.page}: table {count[t.page]} score={t.score:.2f} {rows}x{cols}{src} "
                   f"box=({', '.join(f'{v:.1f}' for v in t.box)})")
-            rec = {"page": t.page, "box": list(t.box), "score": t.score, "source": t.source, "rows": t.rows}
+            rec = {"page": t.page, "box": list(t.box), "score": t.score, "source": t.source,
+                   "rotation": t.rotation, "rows": t.rows}
             if args.out:
                 html_path = args.out / f"{stem}.html"
                 html_path.write_text(t.html, encoding="utf-8")
                 rec["html"] = html_path.name
                 if args.render:
                     png = args.out / f"{stem}.png"
-                    render_area(doc, t.page, t.box, args.pad, args.dpi, png)
+                    render_area(doc, t.page, t.box, args.pad, args.dpi, png, t.rotation)
                     rec["png"] = png.name
             report.append(rec)
         if not tables:

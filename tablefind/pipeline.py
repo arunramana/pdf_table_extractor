@@ -11,6 +11,7 @@ from .align import FEATURES as ALIGN_FEATURES, feature_row, guess
 from .geometry import overlap_small
 from .loader import PageData
 from .nn import TableNet, box_prob
+from .orient import view_box_to_page
 from .refine import NO_REFINE, REFINE_FEATURES, variants
 
 # One row per candidate: the alignment features, then what the net thinks of
@@ -47,6 +48,51 @@ def hybrid_candidates(pd: PageData, net: TableNet) -> list[tuple[BoxT, float, li
             seen.add(nb)
             inner, ring = box_prob(p, nb, pd)
             out.append((nb, s, f[:na] + [f[na], inner, ring, f[na + 3]] + rf))
+    return out
+
+
+# A box found in one view is dropped when more than this share of the text
+# inside it (by characters) runs in another direction: it is read in that
+# direction's view instead.
+WRONG_WAY = 0.5
+
+
+def wrong_way(views):
+    """A test `f(view_index, page_box) -> bool`: is the text inside the box
+    mostly turned against that view? Always False on a page with one view."""
+    if len(views) < 2:
+        return lambda vi, box: False
+    seen, words = set(), []
+    for pd in views:
+        for w in pd.words:
+            b = view_box_to_page(pd, (w.x0, w.top, w.x1, w.bottom))
+            key = (round(b[0]), round(b[1]), w.text)
+            if key not in seen:
+                seen.add(key)
+                words.append(((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, len(w.text), w.turn))
+
+    def test(vi, box):
+        k = views[vi].turn
+        n = other = 0
+        for cx, cy, m, t in words:
+            if box[0] <= cx <= box[2] and box[1] <= cy <= box[3]:
+                n += m
+                other += m * (t != k)
+        return n > 0 and other > WRONG_WAY * n
+    return test
+
+
+def view_candidates(views, net: TableNet):
+    """`hybrid_candidates` of every view of a page, as (view index, box in
+    the view, box on the page, provisional score, features); boxes read the
+    wrong way round (`wrong_way`) are left out."""
+    bad = wrong_way(views)
+    out = []
+    for vi, pd in enumerate(views):
+        for b, s, f in hybrid_candidates(pd, net):
+            pb = view_box_to_page(pd, b)
+            if not bad(vi, pb):
+                out.append((vi, b, pb, s, f))
     return out
 
 
