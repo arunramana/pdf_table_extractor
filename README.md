@@ -38,6 +38,15 @@ Where the words come from (`words=`):
 * `"scan"`: ignore the text layer; read the whole rendered page.
 
 `t.source` says whether a table's words came from the `"pdf"` or the `"image"`.
+
+Sideways and upside-down tables are found too: a landscape table on a
+portrait page, a page scanned sideways or upside down, or one table turned
+sideways on an otherwise upright page. The page is read turned so the text is
+upright, and `t.rotation` says by how much (degrees counter-clockwise: 0, 90,
+180 or 270). Boxes stay in the page's own frame (before any /Rotate), like
+every other box. In the text layer the direction comes from each character's
+matrix; in images, OCR's line boxes say whether text runs up or down and
+RapidOCR's text-direction classifier says which way up it is.
 OCR is PP-OCR run on onnxruntime (`rapidocr`); `ocr_engine="tesseract"` uses
 an installed Tesseract instead. Drawn rules on images are found from the
 pixels with numpy.
@@ -66,6 +75,8 @@ python -m tablefind scan.pdf --words scan          # read every page from pixels
 5. `structure.py` turns each table into rows, columns and colspans.
 6. `ocr.py` renders a page or a table area, reads its words (OCR) and
    rules (pixels) into the same `PageData`, so steps 2-5 run unchanged.
+7. `orient.py` turns pages: text running up, down or upside down is read in a
+   view of the page turned upright, and boxes found there are turned back.
 
 ## Benchmark
 

@@ -91,7 +91,8 @@ def s_camelot_lattice(docs, i):
 
 # ------------------------------------------------------------------ extract
 def _run_doc(pdf, pages, methods):
-    from methods import Docs, load_page, m_align_nn, m_nn
+    from methods import Docs, load_views, m_align_nn, m_nn
+    from tablefind.orient import view_box_to_page
     from tablefind.structure import read_table, to_html
     docs = Docs(pdf)
     if os.environ.get("TABLEFIND_DEGRADE"):  # simulated scanner (bench/degrade.py)
@@ -123,18 +124,25 @@ def _run_doc(pdf, pages, methods):
                         cands = (m_align_nn if m == "align_nn" else m_nn)(docs, p - 1, rec)
                         rec["pred"][m] = cands
                         t1 = time.perf_counter()
-                        pd = load_page(docs, p - 1)
+                        views = load_views(docs, p - 1)
+                        # each candidate's view and box in it (the net alone reads the main view)
+                        where = (docs._page_cache["where"] if m == "align_nn"
+                                 else [(0, b) for b, _ in cands])
                         t2 = time.perf_counter()
                         smethod = os.environ.get("TABLEFIND_STRUCT", "blend")
+                        srcs = [views[vi] for vi, _ in where]
                         if os.environ.get("TABLEFIND_WORDS") == "image":
                             # rebuild every table from its rendered area, as words="image" does
                             from tablefind.ocr import table_pages
-                            srcs = table_pages(docs.pdfium, p - 1, pd, [b for b, _ in cands])
-                            read = [read_table(src, b, smethod) for src, (b, _) in zip(srcs, cands)]
-                        else:
-                            read = [read_table(pd, b, smethod) for b, _ in cands]
+                            for vi in sorted({vi for vi, _ in where}):
+                                idx = [k for k, w in enumerate(where) if w[0] == vi]
+                                for k, src in zip(idx, table_pages(docs.pdfium, p - 1, views[vi],
+                                                                   [where[k][1] for k in idx])):
+                                    srcs[k] = src
+                        read = [read_table(src, b, smethod) for src, (_, b) in zip(srcs, where)]
                         # boxes trimmed of captions / footnotes the table step dropped
-                        rec["pred"][m] = [(tuple(nb), s) for (nb, _), (_, s) in zip(read, cands)]
+                        rec["pred"][m] = [(tuple(view_box_to_page(src, nb)), s)
+                                          for src, (nb, _), (_, s) in zip(srcs, read, cands)]
                         rec["html"][m] = [to_html(g) for _, g in read]
                         n = max(1, len(cands))
                         rec[f"{m}_struct_ms_per_table"] = (time.perf_counter() - t2) * 1000 / n

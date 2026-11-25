@@ -34,7 +34,8 @@ import numpy as np
 import pypdfium2 as pdfium
 import pypdfium2.raw as pr
 
-from .loader import AXIS_TOL, PageData, Word, visible_box  # noqa: F401
+from .loader import AXIS_TOL, MIN_BLOCK_WORDS, PageData, Word, load_views, visible_box  # noqa: F401
+from .orient import box_to_page, box_to_view, size as turned_size, view_box_to_page
 
 DPI = 200            # render resolution for OCR
 INK = 160            # gray level below which a pixel is ink (0 black .. 255 white)
@@ -223,6 +224,9 @@ def _rapidocr():
     return _ENGINE_CACHE["rapidocr"]
 
 
+_rapidocr_engine = _rapidocr   # the engine itself, even when a cache wraps _rapidocr
+
+
 def _split_line(text: str, x0: float, top: float, x1: float, bot: float):
     """Split one text line into words, sharing its width by character count."""
     parts = [(m.start(), m.end()) for m in re.finditer(r"\S+", text)]
@@ -381,10 +385,14 @@ def _baseline(ink: np.ndarray, box, band, scale: float):
     return float(T + base), float(base - top)
 
 
-def _words_rapidocr(img: np.ndarray, scale: float):
-    eng = _rapidocr()
-    rgb = np.repeat(img[..., None], 3, axis=2)
-    res = eng(rgb, return_word_box=True)
+def _ocr(img: np.ndarray):
+    """RapidOCR's raw result for a gray image."""
+    return _rapidocr()(np.repeat(img[..., None], 3, axis=2), return_word_box=True)
+
+
+def _words_rapidocr(img: np.ndarray, scale: float, res=None):
+    if res is None:
+        res = _ocr(img)
     if res is None or res.txts is None:
         return []
     lines = []
@@ -419,13 +427,17 @@ def _words_tesseract(img: np.ndarray, scale: float):
     return out
 
 
-def image_words(r: Raster, engine: str = "rapidocr") -> list[Word]:
-    """OCR words of the image, in page points."""
+def image_words(r: Raster, engine: str = "rapidocr", res=None) -> list[Word]:
+    """OCR words of the image, in page points. `res`: RapidOCR's result for
+    `r.img`, when already at hand."""
     if engine not in ENGINES:
         raise ValueError(f"engine must be one of {ENGINES}, not {engine!r}")
     if r.img.size == 0 or r.img.shape[0] < 8 or r.img.shape[1] < 8:
         return []
-    raw = (_words_rapidocr if engine == "rapidocr" else _words_tesseract)(r.img, r.scale)
+    if engine == "rapidocr":
+        raw = _words_rapidocr(r.img, r.scale, res)
+    else:
+        raw = _words_tesseract(r.img, r.scale)
     words = []
     for x0, t, x1, b, text, *bl in raw:
         X0, T, X1, B = r.to_page(float(x0), float(t), float(x1), float(b))
@@ -437,27 +449,261 @@ def image_words(r: Raster, engine: str = "rapidocr") -> list[Word]:
     return words
 
 
-def read_raster(r: Raster, engine: str = "rapidocr"):
+def read_raster(r: Raster, engine: str = "rapidocr", res=None):
     """(words, hsegs, vsegs) read from an image."""
     hs, vs = image_rules(r)
-    return image_words(r, engine), hs, vs
+    return image_words(r, engine, res), hs, vs
+
+
+# ---------------------------------------------------------- text direction
+# TABLEFIND_TURNS=0 reads every image as it is (no sideways or upside-down text).
+TURNS = os.environ.get("TABLEFIND_TURNS", "1") != "0"
+# A page (or area) is read turned when at least TURN_LINES of its text lines
+# run up or down (OCR's line boxes TALL times taller than wide) and they are
+# at least twice as many as the lines that run across (TALL times wider than
+# tall). A group of at least GROUP_LINES sideways lines on an otherwise
+# upright page, again twice as many as the lines across inside it, that the
+# recogniser reads more surely turned, is read on its own; it is a sideways
+# table when that gives at least MIN_BLOCK_WORDS words (loader.py), else it
+# is left as it was read (turned column headings, an axis label).
+TURN_LINES = 6
+GROUP_LINES = 12
+TALL = 1.5
+# Which way up: text is read turned when the recogniser is surer of the
+# largest REC_LINES lines read that way, by at least SURER (mean confidence).
+# The cheaper text-direction classifier screens pages first: a page is only
+# checked for being upside down when at least FLIP_SHARE of its votes
+# (confidence-weighted, over the largest CLS_LINES lines) say so.
+REC_LINES = 12
+SURER = 0.1
+FLIP_SHARE = 0.25
+CLS_LINES = 20
+GROUP_PAD = 10.0     # margin (points) around a sideways group when it is read
+
+
+def _cls_model():
+    """RapidOCR's text-direction classifier (upright or upside down)."""
+    if "cls" not in _ENGINE_CACHE:
+        _ENGINE_CACHE["cls"] = _rapidocr_engine()._load_cls_model()
+    return _ENGINE_CACHE["cls"]
+
+
+def _line_boxes(res) -> np.ndarray:
+    if res is None or getattr(res, "boxes", None) is None or not len(res.boxes):
+        return np.zeros((0, 4))
+    return np.array([[b[:, 0].min(), b[:, 1].min(), b[:, 0].max(), b[:, 1].max()]
+                     for b in map(np.asarray, res.boxes)], dtype=float)
+
+
+def _cls_votes(img: np.ndarray, boxes, k: int = 0) -> tuple[float, float]:
+    """(upright, upside down) votes of the text-direction classifier over
+    the line crops `boxes` of `img`, each turned by k quarter turns first;
+    each vote weighs its confidence."""
+    H, W = img.shape
+    crops = []
+    for x0, t, x1, b in boxes:
+        c = img[max(0, int(t)):min(H, int(np.ceil(b))), max(0, int(x0)):min(W, int(np.ceil(x1)))]
+        if c.shape[0] >= 4 and c.shape[1] >= 4:
+            crops.append(np.ascontiguousarray(np.repeat(np.rot90(c, k)[..., None], 3, axis=2)))
+    if not crops:
+        return 0.0, 0.0
+    up = down = 0.0
+    for lab, sc in _cls_model()(crops).cls_res:
+        if str(lab) == "180":
+            down += float(sc)
+        else:
+            up += float(sc)
+    return up, down
+
+
+def _largest(boxes, n: int = CLS_LINES):
+    a = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
+    return boxes[np.argsort(-a)[:n]]
+
+
+def _rec_conf(img: np.ndarray, boxes, k: int = 0) -> float:
+    """Mean confidence of the recogniser reading the largest REC_LINES line
+    crops `boxes` of `img`, each turned by k quarter turns first."""
+    from rapidocr.ch_ppocr_rec import TextRecInput
+    if "rec" not in _ENGINE_CACHE:
+        _ENGINE_CACHE["rec"] = _rapidocr_engine()._load_rec_model()
+    H, W = img.shape
+    crops = []
+    for x0, t, x1, b in _largest(boxes, REC_LINES):
+        c = img[max(0, int(t)):min(H, int(np.ceil(b))), max(0, int(x0)):min(W, int(np.ceil(x1)))]
+        if c.shape[0] >= 4 and c.shape[1] >= 4:
+            crops.append(np.ascontiguousarray(np.repeat(np.rot90(c, k)[..., None], 3, axis=2)))
+    if not crops:
+        return 0.0
+    return float(np.mean([float(s) for s in _ENGINE_CACHE["rec"](TextRecInput(img=crops)).scores]))
+
+
+def _sideways_turn(img: np.ndarray, boxes, check: bool = False) -> int:
+    """1 or 3: the quarter turns that make sideways lines `boxes` upright,
+    whichever the recogniser reads with more confidence. With `check`, 0
+    when it reads them as they are (upright) more surely than either."""
+    c1, c3 = _rec_conf(img, boxes, 1), _rec_conf(img, boxes, 3)
+    k, c = (1, c1) if c1 >= c3 else (3, c3)
+    if check and c < _rec_conf(img, boxes, 0) + SURER:
+        return 0
+    return k
+
+
+def _groups(boxes, gap: float):
+    """Boxes that lie within `gap` of each other, joined into groups; returns
+    a list of index arrays."""
+    n = len(boxes)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i in range(n):
+        for j in range(i + 1, n):
+            a, b = boxes[i], boxes[j]
+            if a[0] - gap <= b[2] and b[0] - gap <= a[2] and a[1] - gap <= b[3] and b[1] - gap <= a[3]:
+                parent[find(i)] = find(j)
+    out: dict = {}
+    for i in range(n):
+        out.setdefault(find(i), []).append(i)
+    return [np.array(v) for v in out.values()]
+
+
+def text_turn(img: np.ndarray, res):
+    """Which way the text of `img` runs, from OCR's line boxes `res`:
+    (k, groups). k is the quarter turns that make most of the text upright
+    (0 when it already is). On an upright image, `groups` are the groups of
+    sideways lines, as (pixel box (x0, top, x1, bottom), their own k)."""
+    boxes = _line_boxes(res)
+    if not len(boxes):
+        return 0, []
+    w, h = boxes[:, 2] - boxes[:, 0], boxes[:, 3] - boxes[:, 1]
+    tall, wide = h >= TALL * w, w >= TALL * h
+    if tall.sum() >= TURN_LINES and tall.sum() >= 2 * wide.sum():
+        return _sideways_turn(img, boxes[tall]), []
+    if wide.sum() >= TURN_LINES:
+        up, down = _cls_votes(img, _largest(boxes[wide]))
+        if down >= FLIP_SHARE * (up + down) and \
+                _rec_conf(img, boxes[wide], 2) >= _rec_conf(img, boxes[wide], 0) + SURER:
+            return 2, []     # sideways groups, if any, are found on the turned image
+    groups = []
+    if tall.sum() >= TURN_LINES:
+        tb = boxes[tall]
+        gap = 2.0 * float(np.median(tb[:, 2] - tb[:, 0]))
+        cx, cy = (boxes[:, 0] + boxes[:, 2]) / 2, (boxes[:, 1] + boxes[:, 3]) / 2
+        for idx in _groups(tb, gap):
+            if len(idx) < GROUP_LINES:
+                continue
+            g = tb[idx]
+            gb = (g[:, 0].min(), g[:, 1].min(), g[:, 2].max(), g[:, 3].max())
+            across = wide & (cx >= gb[0]) & (cx <= gb[2]) & (cy >= gb[1]) & (cy <= gb[3])
+            if len(idx) >= 2 * across.sum():
+                kg = _sideways_turn(img, g, check=True)
+                if kg:
+                    groups.append((gb, kg))
+    return 0, groups
+
+
+def turned(r: Raster, k: int, W: float, H: float) -> Raster:
+    """`r` (part of a W x H page) turned by k quarter turns, placed in the
+    view of the page turned the same way (orient.py)."""
+    if k % 4 == 0:
+        return r
+    h, w = r.img.shape
+    box = (r.x0, r.top, r.x0 + w / r.scale, r.top + h / r.scale)
+    tb = box_to_view(box, k, W, H)
+    return Raster(np.ascontiguousarray(np.rot90(r.img, k)), tb[0], tb[1], r.scale)
+
+
+def read_area(r: Raster, W: float, H: float, engine: str = "rapidocr",
+              straighten: bool = True):
+    """Read an image of (part of) a W x H page in whichever direction its
+    text runs. Returns [(k, words, hsegs, vsegs)]: first the area's text,
+    then one entry for each sideways table on it, each in the view turned by
+    its k. `straighten` corrects a scan's small tilt (`deskew`)."""
+    r0 = deskew(r) if straighten else r
+    if engine != "rapidocr" or not TURNS:
+        return [(0, *read_raster(r0, engine))]
+    res = _ocr(r0.img)
+    k, groups = text_turn(r0.img, res)
+    if k:   # read again, turned upright (and straightened in that direction)
+        rt = turned(r, k, W, H)
+        out = [(k, *read_raster(deskew(rt) if straighten else rt, engine))]
+    else:
+        out = [(0, *read_raster(r0, engine, res))]
+    pad = int(round(GROUP_PAD * r0.scale))
+    hh, ww = r0.img.shape
+    for (x0, t, x1, b), kg in groups:
+        X0, T = max(0, int(x0) - pad), max(0, int(t) - pad)
+        X1, B = min(ww, int(np.ceil(x1)) + pad), min(hh, int(np.ceil(b)) + pad)
+        sub = Raster(np.ascontiguousarray(r0.img[T:B, X0:X1]), r0.x0 + X0 / r0.scale,
+                     r0.top + T / r0.scale, r0.scale)
+        words, hs, vs = read_raster(turned(sub, kg, W, H), engine)
+        if len(words) < MIN_BLOCK_WORDS:
+            continue
+        for w in words:
+            w.turn = kg
+        # the group is read in its own view; on the upright page its words were misread
+        area = sub.to_page(0, 0, X1 - X0, B - T)
+        out[0] = (0, [w for w in out[0][1] if not _inside(w, area, 0.0)], out[0][2], out[0][3])
+        out.append((kg, words, hs, vs))
+    for w in out[0][1]:
+        if not w.turn:
+            w.turn = out[0][0]
+    return out
 
 
 # ------------------------------------------------------------- page building
-def page_from_image(doc: pdfium.PdfDocument, index: int, box=None, dpi: int = DPI,
-                    engine: str = "rapidocr") -> PageData:
-    """A `PageData` read from the rendered page (or only `box`), ignoring the
-    text layer and the drawing commands."""
+def _page_info(doc: pdfium.PdfDocument, index: int):
     page = doc[index]
     try:
         x0, y0, x1, y1 = visible_box(page)
-        rot = page.get_rotation()
+        return x1 - x0, y1 - y0, page.get_rotation()
     finally:
         page.close()
-    r = deskew(render(doc, index, box, dpi))
-    words, hs, vs = read_raster(r, engine)
-    return PageData(x1 - x0, y1 - y0, words=words, hsegs=hs, vsegs=vs,
-                    n_chars=sum(len(w.text) for w in words), n_images=1, rotation=rot)
+
+
+def _add_read(views: list, reads, W: float, H: float, rot: int, n_images: int):
+    """Put what `read_area` returned into the view for its direction, making
+    the view when there is none yet."""
+    for k, words, hs, vs in reads:
+        v = next((v for v in views if v.turn == k), None)
+        if v is None:
+            v = PageData(*turned_size(k, W, H), n_images=n_images, rotation=rot, turn=k)
+            views.append(v)
+        v.words.extend(words)
+        v.hsegs.extend(hs)
+        v.vsegs.extend(vs)
+        v.n_chars += sum(len(w.text) for w in words)
+
+
+def _main_first(views: list) -> list:
+    """Views with words (or the first view, if none has any), the one with
+    the most words first."""
+    keep = [v for v in views if v.words] or views[:1]
+    return sorted(keep, key=lambda v: -len(v.words))
+
+
+def scan_views(doc: pdfium.PdfDocument, index: int, box=None, dpi: int = DPI,
+               engine: str = "rapidocr") -> list[PageData]:
+    """The rendered page (or only `box`) read with OCR, ignoring the text
+    layer and the drawing commands: one `PageData` for each direction the
+    text runs in (orient.py), the main one first."""
+    W, H, rot = _page_info(doc, index)
+    views: list = []
+    _add_read(views, read_area(render(doc, index, box, dpi), W, H, engine), W, H, rot, 1)
+    for v in views:
+        v.words.sort(key=lambda w: (round(w.top), w.x0))
+    return _main_first(views)
+
+
+def page_from_image(doc: pdfium.PdfDocument, index: int, box=None, dpi: int = DPI,
+                    engine: str = "rapidocr") -> PageData:
+    """A `PageData` read from the rendered page (or only `box`), ignoring the
+    text layer and the drawing commands (the main view of `scan_views`)."""
+    return scan_views(doc, index, box, dpi, engine)[0]
 
 
 def picture_boxes(doc: pdfium.PdfDocument, index: int, min_area: float = 0.02):
@@ -515,33 +761,49 @@ def needs_image(pd: PageData, doc: pdfium.PdfDocument, index: int):
     carry no text of their own. Returns a list of boxes; [] means none."""
     if pd.n_images == 0:
         return []
+    W, H = turned_size(pd.turn, pd.width, pd.height)
     if len(pd.words) < 5:
-        return [(0.0, 0.0, pd.width, pd.height)]
+        return [(0.0, 0.0, W, H)]
+    words = pd.words
+    if pd.turn:   # pictures are found on the page, not in the view
+        words = [Word(*view_box_to_page(pd, (w.x0, w.top, w.x1, w.bottom)), w.text) for w in words]
     out = []
     for b in picture_boxes(doc, index):
-        if not any(_inside(w, b) for w in pd.words):
+        if not any(_inside(w, b) for w in words):
             out.append(b)
     # a picture covering nearly the whole page under a thin text layer (an
     # OCR'd scan whose text is kept) is left alone: it already has words
     return out
 
 
-def add_image_words(pd: PageData, doc: pdfium.PdfDocument, index: int, boxes,
-                    dpi: int = DPI, engine: str = "rapidocr") -> PageData:
-    """Read each box from pixels and add its words and rules to `pd`."""
+def add_image_views(views: list, doc: pdfium.PdfDocument, index: int, boxes,
+                    dpi: int = DPI, engine: str = "rapidocr") -> list[PageData]:
+    """Read each box (on the page) from pixels and add its words and rules to
+    the view for the direction its text runs in. Returns the views, main
+    one first."""
+    W, H, rot = _page_info(doc, index)
+    n_images = views[0].n_images if views else 1
+    touched = False
     for b in boxes:
         if not _looks_like_text(render(doc, index, b, 50, pad=0.0)):
             continue
         r = render(doc, index, b, dpi, pad=0.0)
-        if len(boxes) == 1 and (b[2] - b[0]) * (b[3] - b[1]) > 0.8 * pd.width * pd.height:
-            r = deskew(r)  # a scanned page (not a picture placed on a page)
-        words, hs, vs = read_raster(r, engine)
-        pd.words.extend(words)
-        pd.hsegs.extend(hs)
-        pd.vsegs.extend(vs)
-        pd.n_chars += sum(len(w.text) for w in words)
-    if boxes:
-        pd.words.sort(key=lambda w: (round(w.top), w.x0))
+        # a scanned page (not a picture placed on a page) is straightened
+        big = len(boxes) == 1 and (b[2] - b[0]) * (b[3] - b[1]) > 0.8 * W * H
+        _add_read(views, read_area(r, W, H, engine, straighten=big), W, H, rot, n_images)
+        touched = True
+    if touched:
+        for v in views:
+            v.words.sort(key=lambda w: (round(w.top), w.x0))
+        return _main_first(views)
+    return views
+
+
+def add_image_words(pd: PageData, doc: pdfium.PdfDocument, index: int, boxes,
+                    dpi: int = DPI, engine: str = "rapidocr") -> PageData:
+    """Read each box from pixels and add its words and rules to `pd` (text
+    in other directions is left out; see `add_image_views`)."""
+    add_image_views([pd], doc, index, boxes, dpi, engine)
     return pd
 
 
@@ -555,7 +817,11 @@ def table_pages(doc: pdfium.PdfDocument, index: int, pd: PageData, boxes, dpi: i
         return []
     union = (min(b[0] for b in boxes), min(b[1] for b in boxes),
              max(b[2] for b in boxes), max(b[3] for b in boxes))
-    r = render(doc, index, union, dpi, pad=pad)
+    if pd.turn:   # render on the page, then turn into the view
+        W, H = turned_size(pd.turn, pd.width, pd.height)
+        r = turned(render(doc, index, box_to_page(union, pd.turn, W, H), dpi, pad=pad), pd.turn, W, H)
+    else:
+        r = render(doc, index, union, dpi, pad=pad)
     words, hs, vs = read_raster(r, engine)
     out = []
     for b in boxes:
@@ -570,7 +836,7 @@ def table_pages(doc: pdfium.PdfDocument, index: int, pd: PageData, boxes, dpi: i
             + [w for w in words if _inside(w, area, 0.0)],
             hsegs=[s for s in pd.hsegs if not seg_in(s)] + [s for s in hs if seg_in(s)],
             vsegs=[s for s in pd.vsegs if not seg_in(s)] + [s for s in vs if seg_in(s)],
-            n_chars=pd.n_chars, n_images=pd.n_images, rotation=pd.rotation))
+            n_chars=pd.n_chars, n_images=pd.n_images, rotation=pd.rotation, turn=pd.turn))
     return out
 
 
@@ -585,26 +851,33 @@ def table_page(doc: pdfium.PdfDocument, index: int, pd: PageData, box, dpi: int 
 WORDS = ("pdf", "auto", "image", "scan")
 
 
-def read_page(doc: pdfium.PdfDocument, index: int, words: str = "auto",
-              engine: str = "rapidocr", dpi: int = DPI) -> PageData:
-    """Load page `index` (0-based) for table finding.
+def read_views(doc: pdfium.PdfDocument, index: int, words: str = "auto",
+               engine: str = "rapidocr", dpi: int = DPI) -> list[PageData]:
+    """Load page `index` (0-based) for table finding: one `PageData` for each
+    direction its text runs in (orient.py), the main one first. Most pages
+    have one.
 
     words="pdf"   the text layer only (no OCR);
     words="auto"  the text layer, plus OCR of a page with no text layer (a
                   scan) and of pictures that carry no text;
     words="image" as "auto"; the caller also rebuilds each table from its
-                  rendered area (`table_page`);
+                  rendered area (`table_pages`);
     words="scan"  ignore the text layer and the drawing commands and read
                   the whole rendered page, as if it were scanned.
     """
-    from .loader import load_pdfium
     if words not in WORDS:
         raise ValueError(f"words must be one of {WORDS}, not {words!r}")
     if words == "scan":
-        return page_from_image(doc, index, None, dpi, engine)
-    pd = load_pdfium(doc, index)
+        return scan_views(doc, index, None, dpi, engine)
+    views = load_views(doc, index)
     if words in ("auto", "image"):
-        areas = needs_image(pd, doc, index)
+        areas = needs_image(views[0], doc, index)
         if areas:
-            add_image_words(pd, doc, index, areas, dpi, engine)
-    return pd
+            views = add_image_views(views, doc, index, areas, dpi, engine)
+    return views
+
+
+def read_page(doc: pdfium.PdfDocument, index: int, words: str = "auto",
+              engine: str = "rapidocr", dpi: int = DPI) -> PageData:
+    """The main view of `read_views`."""
+    return read_views(doc, index, words, engine, dpi)[0]

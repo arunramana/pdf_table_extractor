@@ -15,8 +15,11 @@ import ctypes
 import math
 from dataclasses import dataclass, field
 
+import numpy as np
 import pypdfium2 as pdfium
 import pypdfium2.raw as pr
+
+from .orient import box_to_page, box_to_view, clusters, fwd, segs_to_view, size as turned_size, turn_of_direction
 
 
 @dataclass
@@ -29,6 +32,7 @@ class Word:
     ocr: bool = False      # read from the rendered image, not the text layer
     base: float | None = None  # OCR only: baseline of the word's line
     asc: float | None = None   # OCR only: line's ink height above the baseline
+    turn: int = 0          # quarter turns that make the word upright on its page (orient.py)
 
 
 @dataclass
@@ -41,6 +45,7 @@ class PageData:
     n_chars: int = 0
     n_images: int = 0
     rotation: int = 0
+    turn: int = 0          # quarter turns from the page to this view (see orient.py)
 
 
 MIN_SEG = 5.0      # ignore strokes shorter than this (points)
@@ -74,40 +79,77 @@ def load_pdfplumber(page) -> PageData:
 _SPACE = {" ", "\t", "\r", "\n", "\xa0", "\x00", "￾", "\x02"}
 
 
-def _words_pdfium(textpage, ph: float, oy: float, ox: float) -> tuple[list[Word], int]:
+def _chars_pdfium(textpage, ph: float, oy: float, ox: float) -> tuple[list, int]:
+    """The page's characters in reading order, as (char, x0, top, x1, bottom,
+    origin, size, turn) in top-left page coordinates, with None for a space
+    (a word break). `origin` is the glyph's origin point (on its baseline) or
+    None; `size` the font size (0 if unknown); `turn` the quarter turns that
+    make the character upright (`orient.turn_of_direction`)."""
     raw = textpage.raw
     n = pr.FPDFText_CountChars(raw)
     rect = pr.FS_RECTF()
     l, b = ctypes.c_double(), ctypes.c_double()
     mtx = pr.FS_MATRIX()
-    words: list[Word] = []
-    cur: list = []  # [x0, top, x1, bottom, chars]
-
-    def flush():
-        if cur:
-            words.append(Word(cur[0], cur[1], cur[2], cur[3], "".join(cur[4])))
-            cur.clear()
-
+    out: list = []
     for i in range(n):
         ch = chr(pr.FPDFText_GetUnicode(raw, i) or 32)
         if ch in _SPACE or pr.FPDFText_IsGenerated(raw, i) == 1:
-            flush()
+            out.append(None)
             continue
         # The loose box spans the glyph's advance width and the font's full
         # height, so neighbouring letters (and punctuation) touch.
         if not pr.FPDFText_GetLooseCharBox(raw, i, rect):
             continue
         x0, x1 = rect.left - ox, rect.right - ox
+        top, bot = ph - (rect.top - oy), ph - (rect.bottom - oy)
+        size = pr.FPDFText_GetFontSize(raw, i)
+        turn = 0
+        if pr.FPDFText_GetMatrix(raw, i, mtx):
+            turn = turn_of_direction(mtx.a, mtx.b)
+            if size > 0:
+                size *= abs(mtx.a * mtx.d - mtx.b * mtx.c) ** 0.5
+        origin = None
+        if size > 0 and pr.FPDFText_GetCharOrigin(raw, i, l, b):
+            origin = (l.value - ox, ph - (b.value - oy))
+        out.append((ch, x0, top, x1, bot, origin, size, turn))
+    return out, n
+
+
+def _words_from_chars(chars, k: int = 0, W: float = 0.0, H: float = 0.0,
+                      only: bool = False) -> list[Word]:
+    """Words of the page as seen in the view turned by `k` (a W x H page).
+    With `only`, characters that need another turn to be upright are left
+    out (and break words)."""
+    words: list[Word] = []
+    cur: list = []  # [x0, top, x1, bottom, chars]
+    f = fwd(k, W, H)
+
+    def flush():
+        if cur:
+            words.append(Word(cur[0], cur[1], cur[2], cur[3], "".join(cur[4])))
+            cur.clear()
+
+    seq: list = []
+    for c in chars:
+        if c is None or (only and c[7] != k):
+            seq.append(None)
+        elif k:
+            seq.append((c[0], *box_to_view(c[1:5], k, W, H), c[5], c[6]))
+        else:
+            seq.append(c[:7])
+    if k:
+        seq = _forwards(seq)
+    for c in seq:
+        if c is None:
+            flush()
+            continue
+        ch, x0, top, x1, bot, origin, size = c
         # ...but its height is the font's full ascent-to-descent, which makes
         # tightly spaced lines overlap. Like pdfminer, make each glyph exactly
         # one font-size tall, sitting on its baseline.
-        top, bot = ph - (rect.top - oy), ph - (rect.bottom - oy)
-        size = pr.FPDFText_GetFontSize(raw, i)
-        if size > 0 and pr.FPDFText_GetMatrix(raw, i, mtx):
-            size *= abs(mtx.a * mtx.d - mtx.b * mtx.c) ** 0.5
-        if size > 0 and pr.FPDFText_GetCharOrigin(raw, i, l, b):
-            if size < 2 * (rect.top - rect.bottom) + 1:  # ignore odd scaling
-                base = ph - (b.value - oy)
+        if origin is not None:
+            if size < 2 * (bot - top) + 1:  # ignore odd scaling
+                base = f(*origin)[1]
                 bot = base + 0.2 * size
                 top = bot - size
         if x1 - x0 <= 0 and bot - top <= 0:
@@ -124,7 +166,37 @@ def _words_pdfium(textpage, ph: float, oy: float, ox: float) -> tuple[list[Word]
             flush()
         cur.extend([x0, top, x1, bot, [ch]])
     flush()
-    return words, n
+    return words
+
+
+def _forwards(seq: list) -> list:
+    """`seq` (characters in a view, None for a break) in reading order.
+    pdfium lists turned text in its own order, which for upside-down text is
+    a jumble; then the characters are put in order by position instead (lines
+    by baseline, top to bottom, then left to right; words are split at gaps)."""
+    pairs = [(a, b) for a, b in zip(seq, seq[1:]) if a is not None and b is not None]
+    back = sum(b[1] < a[1] and abs(b[4] - a[4]) < 0.5 * (a[4] - a[2]) for a, b in pairs)
+    if not pairs or back <= 0.2 * len(pairs):
+        return seq
+
+    cs = [c for c in seq if c is not None]
+    cs.sort(key=lambda c: c[4])
+    out: list = []
+    line: list = []
+    for c in cs:
+        h = max(c[4] - c[2], 1.0)
+        if line and abs(c[4] - line[-1][4]) > 0.3 * h:
+            out.extend(sorted(line, key=lambda c: c[1]))
+            out.append(None)
+            line = []
+        line.append(c)
+    out.extend(sorted(line, key=lambda c: c[1]))
+    return out
+
+
+def _words_pdfium(textpage, ph: float, oy: float, ox: float) -> tuple[list[Word], int]:
+    chars, n = _chars_pdfium(textpage, ph, oy, ox)
+    return _words_from_chars(chars), n
 
 
 def _mul(m1, m2):
@@ -238,6 +310,111 @@ def load_pdfium(pdf: pdfium.PdfDocument, index: int) -> PageData:
         return pd
     finally:
         page.close()
+
+
+# Text in another direction than most of the page's gets a view of its own:
+# its groups of words (within BLOCK_GAP line heights of each other along
+# their lines, BLOCK_GAP_Y across them) that are not among the page's own
+# words (around them, the page's words are not more than theirs), if those
+# hold at least MIN_BLOCK_WORDS words: a sideways table, say. The rest (turned
+# column headings, an axis label) stays with the page's text.
+MIN_BLOCK_WORDS = 25
+BLOCK_GAP = 8.0
+BLOCK_GAP_Y = 3.0
+
+
+def load_views(pdf: pdfium.PdfDocument, index: int) -> list[PageData]:
+    """The page read in each direction its text runs (see orient.py), main
+    direction first. A block of text in another direction (MIN_BLOCK_WORDS)
+    gets a view of its own, holding only that block and the rules around it;
+    the main view holds every rule and the rest of the words, each read in
+    its own direction. A page whose text all runs one way reads as
+    `load_pdfium` reads it."""
+    page = pdf[index]
+    try:
+        x0, y0, x1, y1 = visible_box(page)
+        pw, ph = x1 - x0, y1 - y0
+        rot = page.get_rotation()
+        tp = page.get_textpage()
+        try:
+            chars, n = _chars_pdfium(tp, ph, y0, x0)
+        finally:
+            tp.close()
+        hs, vs, n_img = _segments_pdfium(page, ph, y0, x0)
+    finally:
+        page.close()
+    count = [0] * 4
+    for c in chars:
+        if c is not None:
+            count[c[7]] += 1
+    main = max(range(4), key=lambda k: (count[k], k == 0))
+    words = _turned_words(chars, main, pw, ph, main)
+    centres = np.array([((w.x0 + w.x1) / 2, (w.top + w.bottom) / 2) for w in words]).reshape(-1, 2)
+    blocks: dict = {}
+    for k in range(4):
+        if k == main or not count[k]:
+            continue
+        ws = _turned_words(chars, k, pw, ph, k)
+        if not ws:
+            continue
+        h = float(np.median([w.bottom - w.top for w in ws]))
+        mb = [box_to_view(box_to_page((w.x0, w.top, w.x1, w.bottom), k, pw, ph), main, pw, ph)
+              for w in ws]   # the words' boxes in the main view
+        own = np.array([((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in mb])
+        keep, block = [], []
+        for idx in clusters([(w.x0, w.top, w.x1, w.bottom) for w in ws], BLOCK_GAP * h,
+                            BLOCK_GAP_Y * h):
+            # a group among the page's own words (turned column headings) stays with them
+            x0 = min(mb[i][0] for i in idx) - BLOCK_GAP_Y * h
+            t = min(mb[i][1] for i in idx) - BLOCK_GAP_Y * h
+            x1 = max(mb[i][2] for i in idx) + BLOCK_GAP_Y * h
+            b = max(mb[i][3] for i in idx) + BLOCK_GAP_Y * h
+
+            def n_in(c):
+                return int(((c[:, 0] >= x0) & (c[:, 0] <= x1) & (c[:, 1] >= t) & (c[:, 1] <= b)).sum())
+            (block if n_in(own) >= n_in(centres) else keep).extend(idx)
+        if len(block) < MIN_BLOCK_WORDS:
+            keep, block = keep + block, []
+        if block:
+            blocks[k] = [ws[i] for i in block]
+        for i in sorted(keep):   # stays with the page's text, read in its own direction
+            words.append(Word(*mb[i], ws[i].text, turn=k))
+    W, H = turned_size(main, pw, ph)
+    views = [PageData(W, H, words, *segs_to_view(hs, vs, main, pw, ph), n, n_img,
+                      rotation=rot, turn=main)]
+    for k, ws in sorted(blocks.items()):
+        ws.sort(key=lambda w: (round(w.top), w.x0))
+        vh, vv = rules_near(ws, *segs_to_view(hs, vs, k, pw, ph))
+        views.append(PageData(*turned_size(k, pw, ph), ws, vh, vv,
+                              sum(len(w.text) for w in ws), n_img, rotation=rot, turn=k))
+    return views
+
+
+def _turned_words(chars, k: int, pw: float, ph: float, into: int) -> list[Word]:
+    """Words of the characters that need k quarter turns to be upright, read
+    in view k, with their boxes in view `into` (of a pw x ph page)."""
+    words = _words_from_chars(chars, k, pw, ph, only=True)
+    for w in words:
+        w.turn = k
+    if into == k:
+        return words
+    out = []
+    for w in words:
+        b = box_to_view(box_to_page((w.x0, w.top, w.x1, w.bottom), k, pw, ph), into, pw, ph)
+        out.append(Word(*b, w.text, turn=k))
+    return out
+
+
+def rules_near(words, hs, vs, pad: float = 20.0):
+    """The rules that lie within `pad` of the box around `words`."""
+    if not words:
+        return [], []
+    bx0, bt = min(w.x0 for w in words) - pad, min(w.top for w in words) - pad
+    bx1, bb = max(w.x1 for w in words) + pad, max(w.bottom for w in words) + pad
+
+    def near(s):
+        return s[0] >= bx0 and s[2] <= bx1 and s[1] >= bt and s[3] <= bb
+    return [s for s in hs if near(s)], [s for s in vs if near(s)]
 
 
 def visible_box(page) -> tuple[float, float, float, float]:
