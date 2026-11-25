@@ -103,3 +103,31 @@ def turn_of_direction(a: float, b: float) -> int:
         return 0
     q = int(round(math.atan2(b, a) / (math.pi / 2))) % 4
     return (4 - q) % 4
+
+
+def clusters(boxes, gap: float, gap_y: float | None = None) -> list[list[int]]:
+    """Indexes of `boxes` (x0, top, x1, bottom) grouped: boxes within `gap`
+    of each other across (`gap_y` up and down, default `gap`), directly or
+    through others, share a group."""
+    gy = gap if gap_y is None else gap_y
+    n = len(boxes)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    order = sorted(range(n), key=lambda i: boxes[i][0])
+    for a in range(n):
+        i = order[a]
+        for b in range(a + 1, n):
+            j = order[b]
+            if boxes[j][0] - gap > boxes[i][2]:
+                break
+            if boxes[i][1] - gy <= boxes[j][3] and boxes[j][1] - gy <= boxes[i][3]:
+                parent[find(i)] = find(j)
+    out: dict = {}
+    for i in range(n):
+        out.setdefault(find(i), []).append(i)
+    return list(out.values())

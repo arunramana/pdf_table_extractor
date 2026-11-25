@@ -15,10 +15,11 @@ import ctypes
 import math
 from dataclasses import dataclass, field
 
+import numpy as np
 import pypdfium2 as pdfium
 import pypdfium2.raw as pr
 
-from .orient import box_to_page, box_to_view, fwd, segs_to_view, size as turned_size, turn_of_direction
+from .orient import box_to_page, box_to_view, clusters, fwd, segs_to_view, size as turned_size, turn_of_direction
 
 
 @dataclass
@@ -311,19 +312,23 @@ def load_pdfium(pdf: pdfium.PdfDocument, index: int) -> PageData:
         page.close()
 
 
-# A page gets a view of its own for text in another direction (a sideways
-# table on an upright page) when that text has at least this many characters.
-MIN_TURN_CHARS = 80
+# Text in another direction than most of the page's gets a view of its own
+# when it forms a block of at least MIN_BLOCK_WORDS words (words within
+# BLOCK_GAP line heights of each other along their lines, BLOCK_GAP_Y across
+# them): a sideways table, say. Smaller groups (turned column headings, an
+# axis label) stay with the page's text.
+MIN_BLOCK_WORDS = 25
+BLOCK_GAP = 8.0
+BLOCK_GAP_Y = 3.0
 
 
 def load_views(pdf: pdfium.PdfDocument, index: int) -> list[PageData]:
     """The page read in each direction its text runs (see orient.py), main
-    direction first. Text in another direction gets a view of its own when it
-    has at least MIN_TURN_CHARS characters; that view holds only that text and
-    the rules around it. The main view holds every rule and the rest of the
-    words (a few sideways words, such as turned column headings, are read in
-    their own direction and placed in the main view). A page whose text all
-    runs one way reads as `load_pdfium` reads it."""
+    direction first. A block of text in another direction (MIN_BLOCK_WORDS)
+    gets a view of its own, holding only that block and the rules around it;
+    the main view holds every rule and the rest of the words, each read in
+    its own direction. A page whose text all runs one way reads as
+    `load_pdfium` reads it."""
     page = pdf[index]
     try:
         x0, y0, x1, y1 = visible_box(page)
@@ -342,19 +347,32 @@ def load_views(pdf: pdfium.PdfDocument, index: int) -> list[PageData]:
         if c is not None:
             count[c[7]] += 1
     main = max(range(4), key=lambda k: (count[k], k == 0))
-    views = []
-    turns = [main] + [k for k in range(4) if k != main and count[k] >= MIN_TURN_CHARS]
-    for k in turns:
-        W, H = turned_size(k, pw, ph)
-        vh, vv = segs_to_view(hs, vs, k, pw, ph)
-        if k == main:   # each word read in its own direction; those with a view of their own are left to it
-            words = [w for j in [main] + [j for j in range(4) if j not in turns and count[j]]
-                     for w in _turned_words(chars, j, pw, ph, main)]
-        else:
-            words = _turned_words(chars, k, pw, ph, k)
-            vh, vv = rules_near(words, vh, vv)
-        views.append(PageData(W, H, words, vh, vv, n if k == main else count[k],
-                              n_img, rotation=rot, turn=k))
+    words = _turned_words(chars, main, pw, ph, main)
+    blocks: dict = {}
+    for k in range(4):
+        if k == main or not count[k]:
+            continue
+        ws = _turned_words(chars, k, pw, ph, k)
+        if not ws:
+            continue
+        h = float(np.median([w.bottom - w.top for w in ws]))
+        for idx in clusters([(w.x0, w.top, w.x1, w.bottom) for w in ws], BLOCK_GAP * h,
+                            BLOCK_GAP_Y * h):
+            if len(idx) >= MIN_BLOCK_WORDS:
+                blocks.setdefault(k, []).extend(ws[i] for i in idx)
+            else:   # stays with the page's text, read in its own direction
+                for i in idx:
+                    w = ws[i]
+                    b = box_to_view(box_to_page((w.x0, w.top, w.x1, w.bottom), k, pw, ph), main, pw, ph)
+                    words.append(Word(*b, w.text, turn=k))
+    W, H = turned_size(main, pw, ph)
+    views = [PageData(W, H, words, *segs_to_view(hs, vs, main, pw, ph), n, n_img,
+                      rotation=rot, turn=main)]
+    for k, ws in sorted(blocks.items()):
+        ws.sort(key=lambda w: (round(w.top), w.x0))
+        vh, vv = rules_near(ws, *segs_to_view(hs, vs, k, pw, ph))
+        views.append(PageData(*turned_size(k, pw, ph), ws, vh, vv,
+                              sum(len(w.text) for w in ws), n_img, rotation=rot, turn=k))
     return views
 
 

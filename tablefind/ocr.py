@@ -34,7 +34,7 @@ import numpy as np
 import pypdfium2 as pdfium
 import pypdfium2.raw as pr
 
-from .loader import AXIS_TOL, PageData, Word, load_views, visible_box  # noqa: F401
+from .loader import AXIS_TOL, MIN_BLOCK_WORDS, PageData, Word, load_views, visible_box  # noqa: F401
 from .orient import box_to_page, box_to_view, size as turned_size, view_box_to_page
 
 DPI = 200            # render resolution for OCR
@@ -461,10 +461,13 @@ TURNS = os.environ.get("TABLEFIND_TURNS", "1") != "0"
 # A page (or area) is read turned when at least TURN_LINES of its text lines
 # run up or down (OCR's line boxes TALL times taller than wide) and they are
 # at least twice as many as the lines that run across (TALL times wider than
-# tall). A group of at least TURN_LINES sideways lines on an otherwise upright
-# page, again twice as many as the lines across inside it, is a sideways
-# table, read on its own.
+# tall). A group of at least GROUP_LINES sideways lines on an otherwise
+# upright page, again twice as many as the lines across inside it, that the
+# recogniser reads more surely turned, is read on its own; it is a sideways
+# table when that gives at least MIN_BLOCK_WORDS words (loader.py), else it
+# is left as it was read (turned column headings, an axis label).
 TURN_LINES = 6
+GROUP_LINES = 12
 TALL = 1.5
 # Which way up: text is read turned when the recogniser is surer of the
 # largest REC_LINES lines read that way, by at least SURER (mean confidence).
@@ -474,7 +477,7 @@ TALL = 1.5
 REC_LINES = 12
 SURER = 0.1
 FLIP_SHARE = 0.25
-CLS_LINES = 40
+CLS_LINES = 20
 GROUP_PAD = 10.0     # margin (points) around a sideways group when it is read
 
 
@@ -591,7 +594,7 @@ def text_turn(img: np.ndarray, res):
         gap = 2.0 * float(np.median(tb[:, 2] - tb[:, 0]))
         cx, cy = (boxes[:, 0] + boxes[:, 2]) / 2, (boxes[:, 1] + boxes[:, 3]) / 2
         for idx in _groups(tb, gap):
-            if len(idx) < TURN_LINES:
+            if len(idx) < GROUP_LINES:
                 continue
             g = tb[idx]
             gb = (g[:, 0].min(), g[:, 1].min(), g[:, 2].max(), g[:, 3].max())
@@ -638,6 +641,8 @@ def read_area(r: Raster, W: float, H: float, engine: str = "rapidocr",
         sub = Raster(np.ascontiguousarray(r0.img[T:B, X0:X1]), r0.x0 + X0 / r0.scale,
                      r0.top + T / r0.scale, r0.scale)
         words, hs, vs = read_raster(turned(sub, kg, W, H), engine)
+        if len(words) < MIN_BLOCK_WORDS:
+            continue
         for w in words:
             w.turn = kg
         # the group is read in its own view; on the upright page its words were misread
