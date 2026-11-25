@@ -312,11 +312,12 @@ def load_pdfium(pdf: pdfium.PdfDocument, index: int) -> PageData:
         page.close()
 
 
-# Text in another direction than most of the page's gets a view of its own
-# when it forms a block of at least MIN_BLOCK_WORDS words (words within
-# BLOCK_GAP line heights of each other along their lines, BLOCK_GAP_Y across
-# them): a sideways table, say. Smaller groups (turned column headings, an
-# axis label) stay with the page's text.
+# Text in another direction than most of the page's gets a view of its own:
+# its groups of words (within BLOCK_GAP line heights of each other along
+# their lines, BLOCK_GAP_Y across them) that are not among the page's own
+# words (around them, the page's words are not more than theirs), if those
+# hold at least MIN_BLOCK_WORDS words: a sideways table, say. The rest (turned
+# column headings, an axis label) stays with the page's text.
 MIN_BLOCK_WORDS = 25
 BLOCK_GAP = 8.0
 BLOCK_GAP_Y = 3.0
@@ -348,6 +349,7 @@ def load_views(pdf: pdfium.PdfDocument, index: int) -> list[PageData]:
             count[c[7]] += 1
     main = max(range(4), key=lambda k: (count[k], k == 0))
     words = _turned_words(chars, main, pw, ph, main)
+    centres = np.array([((w.x0 + w.x1) / 2, (w.top + w.bottom) / 2) for w in words]).reshape(-1, 2)
     blocks: dict = {}
     for k in range(4):
         if k == main or not count[k]:
@@ -356,15 +358,27 @@ def load_views(pdf: pdfium.PdfDocument, index: int) -> list[PageData]:
         if not ws:
             continue
         h = float(np.median([w.bottom - w.top for w in ws]))
+        mb = [box_to_view(box_to_page((w.x0, w.top, w.x1, w.bottom), k, pw, ph), main, pw, ph)
+              for w in ws]   # the words' boxes in the main view
+        own = np.array([((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in mb])
+        keep, block = [], []
         for idx in clusters([(w.x0, w.top, w.x1, w.bottom) for w in ws], BLOCK_GAP * h,
                             BLOCK_GAP_Y * h):
-            if len(idx) >= MIN_BLOCK_WORDS:
-                blocks.setdefault(k, []).extend(ws[i] for i in idx)
-            else:   # stays with the page's text, read in its own direction
-                for i in idx:
-                    w = ws[i]
-                    b = box_to_view(box_to_page((w.x0, w.top, w.x1, w.bottom), k, pw, ph), main, pw, ph)
-                    words.append(Word(*b, w.text, turn=k))
+            # a group among the page's own words (turned column headings) stays with them
+            x0 = min(mb[i][0] for i in idx) - BLOCK_GAP_Y * h
+            t = min(mb[i][1] for i in idx) - BLOCK_GAP_Y * h
+            x1 = max(mb[i][2] for i in idx) + BLOCK_GAP_Y * h
+            b = max(mb[i][3] for i in idx) + BLOCK_GAP_Y * h
+
+            def n_in(c):
+                return int(((c[:, 0] >= x0) & (c[:, 0] <= x1) & (c[:, 1] >= t) & (c[:, 1] <= b)).sum())
+            (block if n_in(own) >= n_in(centres) else keep).extend(idx)
+        if len(block) < MIN_BLOCK_WORDS:
+            keep, block = keep + block, []
+        if block:
+            blocks[k] = [ws[i] for i in block]
+        for i in sorted(keep):   # stays with the page's text, read in its own direction
+            words.append(Word(*mb[i], ws[i].text, turn=k))
     W, H = turned_size(main, pw, ph)
     views = [PageData(W, H, words, *segs_to_view(hs, vs, main, pw, ph), n, n_img,
                       rotation=rot, turn=main)]
