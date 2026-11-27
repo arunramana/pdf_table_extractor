@@ -816,6 +816,12 @@ def _looks_like_text(r: Raster) -> bool:
     return light > 0.6 and 0.003 < ink < 0.3
 
 
+def is_scanned(pd: PageData) -> bool:
+    """A page with (almost) no text layer that shows pictures: a scan, read
+    from pixels as a whole (`needs_image` returns the whole page for it)."""
+    return pd.n_images > 0 and len(pd.words) < 5
+
+
 def needs_image(pd: PageData, doc: pdfium.PdfDocument, index: int):
     """Areas of the page whose words must come from pixels: the whole page
     when it has (almost) no text layer but shows pictures, else pictures that
@@ -823,7 +829,7 @@ def needs_image(pd: PageData, doc: pdfium.PdfDocument, index: int):
     if pd.n_images == 0:
         return []
     W, H = turned_size(pd.turn, pd.width, pd.height)
-    if len(pd.words) < 5:
+    if is_scanned(pd):
         return [(0.0, 0.0, W, H)]
     words = pd.words
     if pd.turn:   # pictures are found on the page, not in the view
@@ -919,8 +925,10 @@ def read_views(doc: pdfium.PdfDocument, index: int, words: str = "auto",
     have one.
 
     words="pdf"   the text layer only (no OCR);
-    words="auto"  the text layer, plus OCR of a page with no text layer (a
-                  scan) and of pictures that carry no text;
+    words="auto"  the text layer, plus OCR of pictures that carry no text;
+                  a page with no text layer (a scan) is read as words="scan"
+                  does: tables found from pixels, then only they are read
+                  (TABLEFIND_SCAN=page reads the whole page instead);
     words="image" as "auto"; the caller also rebuilds each table from its
                   rendered area (`table_pages`);
     words="scan"  ignore the text layer and the drawing commands and read
@@ -934,6 +942,9 @@ def read_views(doc: pdfium.PdfDocument, index: int, words: str = "auto",
         return scan_views(doc, index, None, dpi, engine)
     views = load_views(doc, index)
     if words in ("auto", "image"):
+        if SCAN == "detect" and is_scanned(views[0]):
+            # a scanned page: find its tables from pixels, read only them
+            return detect_views(doc, index, dpi, engine)
         areas = needs_image(views[0], doc, index)
         if areas:
             views = add_image_views(views, doc, index, areas, dpi, engine)

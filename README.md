@@ -83,7 +83,7 @@ paper. Full write-ups, including what was tried and dropped, are in
 
 | | |
 | --- | --- |
-| `words="auto"` (default) | Use the PDF's text layer; OCR scanned pages and pictures of tables. |
+| `words="auto"` (default) | Use the PDF's text layer; OCR pictures of tables, and read scanned pages as `words="scan"` does. |
 | `words="pdf"` | Text layer only, never OCR. |
 | `words="image"` | Find tables as usual, then read each table's cells from the rendered image (for PDFs with a garbled text layer). |
 | `words="scan"` | Ignore the text layer and read from pixels: a small net finds the tables first, and only those areas are OCR'd (about twice as fast as reading the whole page; `TABLEFIND_SCAN=page` reads the whole page). |

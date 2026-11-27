@@ -83,8 +83,9 @@ class TableFinder:
     net's boxes alone and does not need LightGBM.
 
     words says where the words come from (OCR needs `pip install tablefind[ocr]`):
-      "auto" (default)  the PDF's text layer; a scanned page, or a picture
-                        with no text in it, is rendered and read with OCR.
+      "auto" (default)  the PDF's text layer; a picture with no text in it
+                        is rendered and read with OCR, and a scanned page
+                        is read as "scan" reads it (below).
                         Without the OCR extra such areas are skipped.
       "pdf"             the text layer only, never OCR.
       "image"           as "auto", then every table found is rendered and
