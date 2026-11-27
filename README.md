@@ -1,89 +1,136 @@
+<div align="center">
+
 # tablefind
 
-Find tables in born-digital PDFs and read their rows and columns, using the
-PDF's own words and drawn lines. No PyTorch, no GPU: a 470 KB ONNX net, a
-LightGBM rescorer and plain Python. MIT licence.
+**Pull tables out of PDFs, close to Docling's accuracy, without PyTorch or a GPU.**
 
-## Install
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+![CPU only](https://img.shields.io/badge/runs%20on-CPU%20only-orange.svg)
+![No PyTorch](https://img.shields.io/badge/PyTorch-not%20needed-lightgrey.svg)
 
+</div>
+
+`tablefind` finds the tables in a PDF and gives you their rows and columns as
+Python lists, HTML or JSON. It reads the PDF's own words and drawn lines, so
+born-digital pages need no rendering at all, and it falls back to OCR for
+scanned pages.
+
+- **Accurate:** 0.82 on BRGM and 0.84 on ICDAR-2013, against Docling's 0.80 and 0.90.
+- **Fast:** about 60 ms a page on one CPU core for PDFs with a text layer.
+- **Light:** four small dependencies (numpy, onnxruntime, LightGBM, pypdfium2) and under 5 MB of models.
+- **Handles the awkward cases:** scans, pictures of tables, sideways and upside-down pages.
+- **MIT licensed,** so you can use it at work.
+
+## Quick start
+
+```bash
+pip install git+https://github.com/arunramana/pdf_table_extractor
 ```
-pip install .            # or: pip install -r requirements.txt  (exact tested versions)
-pip install ".[render]"  # + pillow, to save PNG crops of the tables
-pip install ".[ocr]"     # + rapidocr, to read scanned pages and pictures of tables
-```
-
-Python 3.10 or newer. Tested on Windows 11 with Python 3.12 and 3.13, numpy
-1.26 and 2.x.
-
-## Use
 
 ```python
 from tablefind import find_tables
 
-for t in find_tables("report.pdf"):          # pages=[1, 3] for some pages
-    print(t.page, t.box, round(t.score, 2))  # box: (x0, top, x1, bottom) in points
-    print(t.rows)                            # [["Revenue", "1,234", ...], ...]
-    html = t.html                            # <table><tr><td>...</td>...</table>
+for t in find_tables("report.pdf"):
+    print(t.page, t.rows)   # [['Region', 'Q1', 'Q2', ...], ['North', '303', '404', ...], ...]
+    html = t.html           # <table><tr><td>Region</td>...
 ```
 
-Where the words come from (`words=`):
+Or from the command line:
 
-* `"auto"` (default): the PDF's text layer. A scanned page (no text layer)
-  or a picture with no text in it is rendered and read with OCR, then goes
-  through the same table finder and rows-and-columns step. Without the
-  `ocr` extra those areas are skipped and born-digital pages work as before.
-* `"pdf"`: the text layer only, never OCR.
-* `"image"`: find tables as in "auto", then render each table's area and
-  build its cells from the image (for PDFs whose text layer is garbled).
-* `"scan"`: ignore the text layer; read the whole rendered page.
-
-`t.source` says whether a table's words came from the `"pdf"` or the `"image"`.
-
-Sideways and upside-down tables are found too: a landscape table on a
-portrait page, a page scanned sideways or upside down, or one table turned
-sideways on an otherwise upright page. The page is read turned so the text is
-upright, and `t.rotation` says by how much (degrees counter-clockwise: 0, 90,
-180 or 270). Boxes stay in the page's own frame (before any /Rotate), like
-every other box. In the text layer the direction comes from each character's
-matrix; in images, OCR's line boxes say whether text runs up or down and
-RapidOCR's text-direction classifier says which way up it is.
-OCR is PP-OCR run on onnxruntime (`rapidocr`); `ocr_engine="tesseract"` uses
-an installed Tesseract instead. Drawn rules on images are found from the
-pixels with numpy.
-
-`find_tables(pdf, method="nn")` skips the LightGBM rescorer and uses the net's
-boxes alone. To keep the models loaded across many files, make one
-`tablefind.TableFinder()` and call `.find(pdf)` on it.
-
-Command line:
-
+```bash
+tablefind report.pdf                       # list the tables
+tablefind report.pdf --out out --render    # save JSON, HTML and a PNG of each table
+tablefind scan.pdf --words scan            # read every page from pixels (OCR)
 ```
-python -m tablefind report.pdf                     # list the tables
-python -m tablefind report.pdf --out out --render  # + JSON, HTML and PNG per table
-python -m tablefind scan.pdf --words scan          # read every page from pixels
+
+<table>
+<tr><th>In the PDF</th><th>What you get</th></tr>
+<tr>
+<td><img src="examples/sample_p1_t1.png" width="330" alt="A table of sales by region and quarter"></td>
+<td>
+
+```python
+[['Region',  'Q1',    'Q2',    'Q3',    'Q4'],
+ ['North',   '303',   '404',   '505',   '606'],
+ ['South',   '606',   '808',   '1,010', '1,212'],
+ ['East',    '909',   '1,212', '1,515', '1,818'],
+ ['West',    '1,212', '1,616', '2,020', '2,424'],
+ ['Central', '1,515', '2,020', '2,525', '3,030']]
 ```
+
+</td>
+</tr>
+</table>
+
+## Accuracy
+
+Content score (GriTS-Con, 0 to 1, higher is better) on the public benchmark
+from [this November 2025 paper](https://arxiv.org/abs/2511.16134), with
+answer-key pages used for tuning left out:
+
+| Dataset | Tables | **tablefind** | Docling |
+| --- | ---: | ---: | ---: |
+| Table-BRGM | 307 | **0.818** | 0.80 |
+| ICDAR-2013 | 141 | **0.839** | 0.90 |
+| FinTabNet | 746 | **0.892** | – |
+
+Docling's scores are the ones published in the paper; FinTabNet is not in the
+paper. Full write-ups, including what was tried and dropped, are in
+[`results/`](results/) ([latest](results/sideways_tables_2026-11-25.md)).
+
+## Options
+
+| | |
+| --- | --- |
+| `words="auto"` (default) | Use the PDF's text layer; OCR scanned pages and pictures of tables. |
+| `words="pdf"` | Text layer only, never OCR. |
+| `words="image"` | Find tables as usual, then read each table's cells from the rendered image (for PDFs with a garbled text layer). |
+| `words="scan"` | Ignore the text layer and read every page from pixels. |
+| `pages=[1, 3]` | Only these pages. |
+| `ocr_engine="tesseract"` | Use an installed Tesseract instead of RapidOCR. |
+
+Each table also has `t.box` (x0, top, x1, bottom in points), `t.score`,
+`t.source` (`"pdf"` or `"image"`) and `t.rotation` (0, 90, 180 or 270 when
+the table was turned). To process many files, create one
+`tablefind.TableFinder()` and call `.find(pdf)` on it so the models load
+only once.
+
+Optional extras:
+
+```bash
+pip install "tablefind[ocr] @ git+https://github.com/arunramana/pdf_table_extractor"     # scanned pages (RapidOCR on onnxruntime)
+pip install "tablefind[render] @ git+https://github.com/arunramana/pdf_table_extractor"  # save PNG crops of tables
+```
+
+Scanned pages take a few seconds each, almost all of it OCR.
 
 ## How it works
 
-1. `loader.py` reads words and drawn rules with pdfium (no rendering).
-2. `align.py` lines up text rows with Needleman-Wunsch and scores runs by
-   how many bits a grid saves (MDL); drawn rules are grouped in `layout.py`.
-3. `nn.py` paints a coarse layout map of the page and a small U-Net marks
-   table areas; blobs are snapped to exact word and rule edges.
-4. `pipeline.py` pools both kinds of candidates; the LightGBM rescorer
-   (`rescorer_lgbm.txt`) picks the tables.
-5. `structure.py` turns each table into rows, columns and colspans.
-6. `ocr.py` renders a page or a table area, reads its words (OCR) and
-   rules (pixels) into the same `PageData`, so steps 2-5 run unchanged.
-7. `orient.py` turns pages: text running up, down or upside down is read in a
-   view of the page turned upright, and boxes found there are turned back.
-
-## Benchmark
-
-See `results/structure_2026-11-18.md`. To reproduce, download the data as
-described in `data/README.md`, then:
-
+```mermaid
+flowchart LR
+    A[PDF page] --> B[Words and drawn lines<br/>read with pdfium]
+    A -. scanned page .-> O[Render and OCR] --> B
+    B --> C[Aligned text rows]
+    B --> D[Small U-Net<br/>table map]
+    C --> E[LightGBM picks<br/>the tables]
+    D --> E
+    E --> F[Rows, columns<br/>and spans]
 ```
+
+Two cheap guessers propose table areas: one lines up text rows and scores how
+much a grid explains them, the other is a 470 KB ONNX net that marks table
+areas on a coarse map of the page. A LightGBM model picks the real tables from
+both, and a second step splits each into rows, columns and merged cells. Text
+that runs sideways or upside down is read in a view of the page turned
+upright.
+
+<details>
+<summary><b>Reproduce the benchmark</b></summary>
+
+Download the data as described in [`data/README.md`](data/README.md), then:
+
+```bash
 pip install -r requirements-bench.txt
 python bench/make_manifest.py data
 python bench/make_structure_gt.py data/manifest.jsonl --out data/manifest_struct.jsonl
@@ -91,13 +138,29 @@ python bench/run_structure.py extract data/manifest_struct.jsonl --out results/s
 python bench/run_structure.py score results/struct --dev-groups data/dev_groups.json
 ```
 
-Before changing code, record a snapshot; after, compare (exact by default):
+</details>
 
-```
-python bench/snapshot.py record data/manifest_struct.jsonl results/snap_before.pkl
-python bench/snapshot.py compare results/snap_before.pkl results/snap_after.pkl
+<details>
+<summary><b>Development</b></summary>
+
+```bash
 python -m pytest tests          # quick checks, no benchmark data needed
 ```
 
-Retraining: `train/train_nn.py` (the net, needs `requirements-train.txt`)
-and `train/train_rescorer.py` (the LightGBM rescorer).
+Before changing code, record a snapshot; after, compare (exact by default):
+
+```bash
+python bench/snapshot.py record data/manifest_struct.jsonl results/snap_before.pkl
+python bench/snapshot.py compare results/snap_before.pkl results/snap_after.pkl
+```
+
+Retraining: `train/train_nn.py` (the net, needs `requirements-train.txt`) and
+`train/train_rescorer.py` (the LightGBM rescorer).
+
+Tested on Windows 11 with Python 3.12 and 3.13, numpy 1.26 and 2.x.
+
+</details>
+
+## License
+
+[MIT](LICENSE)
