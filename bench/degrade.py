@@ -7,7 +7,10 @@ through a print-and-scan model before OCR:
     -> skew -> sensor noise and dust -> JPEG -> resample to the OCR dpi
 
 The image keeps its size and page frame, so answer-key boxes still apply
-(a skew of 1 degree moves a table corner by about 3 points).
+(a skew of 1 degree moves a table corner by about 3 points). The page is
+scanned once at the scanner's dpi; every render of it (the whole page, or a
+table area at another dpi, as two-stage scan mode asks for) is cut from that
+image, and the scan's own resolution is the scanner's dpi.
 tablefind.ocr.deskew straightens the page again before OCR.
 Each page gets its own seeded random skew sign and noise, so runs repeat.
 """
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import io
 import os
+import weakref
 import zlib
 
 import numpy as np
@@ -85,16 +89,20 @@ def install_cache(path: str | None = None):
     orig = ocr._rapidocr
 
     def call(rgb, **kw):
-        h = hashlib.sha1(rgb[..., 0].tobytes() + repr(rgb.shape).encode()).hexdigest()
+        lim = kw.get("det_limit")   # part of the key only when set, so old entries still match
+        h = hashlib.sha1(rgb[..., 0].tobytes() + repr(rgb.shape).encode()
+                         + (f"det{lim}".encode() if lim else b"")
+                         + (b"norec" if kw.get("use_rec") is False else b"")).hexdigest()
         f = os.path.join(path, h + ".pkl")
         if os.path.exists(f):
             with open(f, "rb") as fh:
                 return pickle.load(fh)
         res = orig()(rgb, **kw)
         keep = SimpleNamespace(
-            txts=None if res is None else res.txts,
+            txts=None if res is None else getattr(res, "txts", None),
             boxes=None if res is None else res.boxes,
-            word_results=None if res is None else getattr(res, "word_results", None))
+            word_results=None if res is None else getattr(res, "word_results", None),
+            scores=None if res is None else getattr(res, "scores", None))
         with open(f + ".tmp", "wb") as fh:
             pickle.dump(keep, fh)
         os.replace(f + ".tmp", f)
@@ -107,24 +115,64 @@ def install_cache(path: str | None = None):
     ocr._rapidocr = engine
 
 
+CURRENT = [None]   # the preset in use; use() switches it inside one process
+
+
+def use(name: str | None):
+    """Switch the preset the wrapped render applies (None or "clean": none)."""
+    CURRENT[0] = None if name in (None, "", "clean") else name
+
+
 def install(name: str | None = None):
     """Wrap tablefind.ocr.render with the named preset (default: $TABLEFIND_DEGRADE)."""
     install_cache()
     name = name or os.environ.get("TABLEFIND_DEGRADE")
     if not name:
         return
+    use(name)
     from tablefind import ocr
     if getattr(ocr.render, "_degraded", False):
         return
-    p = PRESETS[name]
     orig = ocr.render
+    orig_dpi = ocr.native_dpi if hasattr(ocr, "native_dpi") else None
+    page = {}   # the one page scanned last: (doc id, index, preset) -> (image, scale)
+
+    def scan(doc, index):
+        """The whole page through the scanner model, at the scanner's dpi.
+        Every render of the page (whole, or a table area at any dpi) is cut
+        from this one image, as from a real scan."""
+        name = CURRENT[0]
+        p = PRESETS[name]
+        # id() alone is not enough: a closed document's id is reused by the next one
+        key = (id(doc), getattr(doc, "_tf_name", ""), index, name)
+        if key not in page or page[key][2]() is not doc:
+            page.clear()
+            full = orig(doc, index, None, p["dpi"])
+            seed = zlib.crc32(f"{getattr(doc, '_tf_name', '')}:{index}:{name}".encode())
+            page[key] = (degrade(full.img, p, seed, full.img.shape), full.scale, weakref.ref(doc))
+        return page[key][:2]
 
     def render(doc, index, box=None, dpi=ocr.DPI, pad=2.0):
         target = orig(doc, index, box, dpi, pad)            # only for size and frame
-        scanned = orig(doc, index, box, p["dpi"], pad)
-        seed = zlib.crc32(f"{getattr(doc, '_tf_name', '')}:{index}:{name}".encode())
-        img = degrade(scanned.img, p, seed, target.img.shape)
-        return ocr.Raster(img, target.x0, target.top, target.scale)
+        if CURRENT[0] is None:
+            return target
+        img, s = scan(doc, index)
+        H, W = target.img.shape
+        x0, y0 = target.x0 * s, target.top * s
+        x1, y1 = x0 + W / target.scale * s, y0 + H / target.scale * s
+        x1, y1 = min(x1, img.shape[1]), min(y1, img.shape[0])   # rounding at the page edge
+        im = Image.fromarray(img)
+        if box is None:   # the whole page, exactly as before two-stage scan mode
+            im = im.resize((W, H), Image.BILINEAR) if im.size != (W, H) else im
+        else:
+            im = im.resize((W, H), Image.BILINEAR, box=(x0, y0, x1, y1))
+        return ocr.Raster(np.asarray(im, dtype=np.uint8), target.x0, target.top, target.scale)
+
+    def native_dpi(doc, index, box):
+        if CURRENT[0] is None:
+            return orig_dpi(doc, index, box) if orig_dpi else None
+        return float(PRESETS[CURRENT[0]]["dpi"])
 
     render._degraded = True
     ocr.render = render
+    ocr.native_dpi = native_dpi

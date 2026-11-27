@@ -18,6 +18,10 @@ from .refine import NO_REFINE, REFINE_FEATURES, variants
 # it, then whether it is a split/trimmed variant of another candidate.
 NET_FEATURES = ["from_net", "net_inner", "net_ring", "net_score"]
 FEATURES = ALIGN_FEATURES + NET_FEATURES + REFINE_FEATURES
+# Scan mode with the pixel detector (detect.py) adds what the detector thinks
+# of each candidate; its rescorer (rescorer_scan_lgbm.txt) is trained on them.
+DET_FEATURES = ["det_iou", "det_score", "det_cover", "det_n"]
+SCAN_FEATURES = FEATURES + DET_FEATURES
 
 BoxT = tuple  # (x0, top, x1, bottom)
 
@@ -82,10 +86,29 @@ def wrong_way(views):
     return test
 
 
+def det_features(pb, det) -> list[float]:
+    """What the pixel detector's page boxes `det` say about page box `pb`:
+    best IoU with one, that box's score, share of `pb` inside any box, and
+    how many boxes the page has."""
+    from .geometry import iou
+    best, sc, cover = 0.0, 0.0, 0.0
+    area = max(1e-6, (pb[2] - pb[0]) * (pb[3] - pb[1]))
+    for b, s in det:
+        v = iou(pb, b)
+        if v > best:
+            best, sc = v, s
+        ix = max(0.0, min(pb[2], b[2]) - max(pb[0], b[0])) * max(0.0, min(pb[3], b[3]) - max(pb[1], b[1]))
+        cover = max(cover, ix / area)
+    return [best, sc, cover, float(len(det))]
+
+
 def view_candidates(views, net: TableNet):
     """`hybrid_candidates` of every view of a page, as (view index, box in
     the view, box on the page, provisional score, features); boxes read the
-    wrong way round (`wrong_way`) are left out."""
+    wrong way round (`wrong_way`) are left out. On a page read in scan mode
+    with the pixel detector (`views[0].det` set), every candidate also gets
+    DET_FEATURES. (The detector's own boxes are not candidates: they are
+    coarse, and the rescorer trusted them over the word-based boxes.)"""
     bad = wrong_way(views)
     out = []
     for vi, pd in enumerate(views):
@@ -93,7 +116,14 @@ def view_candidates(views, net: TableNet):
             pb = view_box_to_page(pd, b)
             if not bad(vi, pb):
                 out.append((vi, b, pb, s, f))
+    if views and DET_ON and views[0].det is not None:
+        det = views[0].det
+        out = [(vi, b, pb, s, f + det_features(pb, det)) for vi, b, pb, s, f in out]
     return out
+
+
+# TABLEFIND_DET_FEATURES=0: scan mode's candidates without the detector's features
+DET_ON = __import__("os").environ.get("TABLEFIND_DET_FEATURES", "1") != "0"
 
 
 def nms(preds, thr: float = 0.5):

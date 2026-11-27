@@ -35,7 +35,10 @@ Where the words come from (`words=`):
 * `"pdf"`: the text layer only, never OCR.
 * `"image"`: find tables as in "auto", then render each table's area and
   build its cells from the image (for PDFs whose text layer is garbled).
-* `"scan"`: ignore the text layer; read the whole rendered page.
+* `"scan"`: ignore the text layer and read from pixels. A small net finds the
+  tables on a 72-dpi copy of the page first (about 0.2 s on one core), and
+  only those areas are read with OCR, so pages are read about twice as fast
+  as reading the whole page. `TABLEFIND_SCAN=page` reads the whole page instead.
 
 `t.source` says whether a table's words came from the `"pdf"` or the `"image"`.
 

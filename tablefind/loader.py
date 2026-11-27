@@ -46,6 +46,7 @@ class PageData:
     n_images: int = 0
     rotation: int = 0
     turn: int = 0          # quarter turns from the page to this view (see orient.py)
+    det: list | None = None  # scan mode: the pixel detector's [(page box, score)] (None: not run)
 
 
 MIN_SEG = 5.0      # ignore strokes shorter than this (points)
