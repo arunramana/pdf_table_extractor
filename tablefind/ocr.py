@@ -699,6 +699,67 @@ def scan_views(doc: pdfium.PdfDocument, index: int, box=None, dpi: int = DPI,
     return _main_first(views)
 
 
+# -------------------------------------------------- scan mode: find, then read
+# TABLEFIND_SCAN=page reads the whole page with OCR (the old scan mode);
+# "detect" (default) finds the tables from pixels first and reads only them.
+SCAN = os.environ.get("TABLEFIND_SCAN", "detect")
+DET_PAD = float(os.environ.get("TABLEFIND_DET_PAD", "24"))      # margin round a found table (points)
+DET_PAD_REL = float(os.environ.get("TABLEFIND_DET_PAD_REL", "0.05"))  # ...plus this share of its size
+
+
+def merge_boxes(boxes):
+    """Boxes that overlap merged into their union, until none overlap."""
+    regs = [list(b) for b in boxes]
+    changed = True
+    while changed:
+        changed = False
+        out: list[list] = []
+        for b in regs:
+            for o in out:
+                if b[0] < o[2] and o[0] < b[2] and b[1] < o[3] and o[1] < b[3]:
+                    o[:] = [min(o[0], b[0]), min(o[1], b[1]), max(o[2], b[2]), max(o[3], b[3])]
+                    changed = True
+                    break
+            else:
+                out.append(b)
+        regs = out
+    return [tuple(r) for r in regs]
+
+
+def table_regions(found, W: float, H: float, pad: float = DET_PAD, rel: float = DET_PAD_REL):
+    """The areas to read for the detector's boxes: each box grown by `pad`
+    points plus `rel` of its size, kept on the page, overlapping ones merged."""
+    out = []
+    for (x0, t, x1, b), _ in found:
+        px, py = pad + rel * (x1 - x0), pad + rel * (b - t)
+        out.append((max(0.0, x0 - px), max(0.0, t - py), min(W, x1 + px), min(H, b + py)))
+    return merge_boxes(out)
+
+
+def detect_views(doc: pdfium.PdfDocument, index: int, dpi: int = DPI,
+                 engine: str = "rapidocr") -> list[PageData]:
+    """Scan mode in two stages. Stage 1: the pixel detector (detect.py) boxes
+    the tables on a small render of the page, with no OCR. Stage 2: each box,
+    padded, is rendered at `dpi`, straightened, turned upright if its text
+    runs sideways or upside down, and read (`read_area`). Only those areas
+    have words, so the table finder then places each table's edges from them.
+    The detector's boxes are kept on the main view as `det` (page frame)."""
+    from .detect import detector
+    W, H, rot = _page_info(doc, index)
+    found = detector().page_boxes(doc, index)
+    views: list = []
+    for reg in table_regions(found, W, H):
+        r = render(doc, index, reg, dpi, pad=0.0)
+        _add_read(views, read_area(r, W, H, engine), W, H, rot, 1)
+    if not views:
+        views = [PageData(W, H, n_images=1, rotation=rot)]
+    for v in views:
+        v.words.sort(key=lambda w: (round(w.top), w.x0))
+    views = _main_first(views)
+    views[0].det = found
+    return views
+
+
 def page_from_image(doc: pdfium.PdfDocument, index: int, box=None, dpi: int = DPI,
                     engine: str = "rapidocr") -> PageData:
     """A `PageData` read from the rendered page (or only `box`), ignoring the
@@ -868,6 +929,8 @@ def read_views(doc: pdfium.PdfDocument, index: int, words: str = "auto",
     if words not in WORDS:
         raise ValueError(f"words must be one of {WORDS}, not {words!r}")
     if words == "scan":
+        if SCAN == "detect":
+            return detect_views(doc, index, dpi, engine)
         return scan_views(doc, index, None, dpi, engine)
     views = load_views(doc, index)
     if words in ("auto", "image"):

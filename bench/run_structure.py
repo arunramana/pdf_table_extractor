@@ -95,7 +95,7 @@ def _run_doc(pdf, pages, methods):
     from tablefind.orient import view_box_to_page
     from tablefind.structure import read_table, to_html
     docs = Docs(pdf)
-    if os.environ.get("TABLEFIND_DEGRADE"):  # simulated scanner (bench/degrade.py)
+    if os.environ.get("TABLEFIND_DEGRADE") or os.environ.get("TABLEFIND_OCR_CACHE"):  # bench/degrade.py
         import degrade
         degrade.install()
         docs.pdfium._tf_name = Path(pdf).name
@@ -237,9 +237,11 @@ def score(args):
     methods = list(data["methods"])
     train_ref = None
     if args.rescorer_from:   # fold models learnt on another run (e.g. words=pdf)
-        with open(Path(args.rescorer_from) / "raw.pkl", "rb") as fh:
-            train_ref = [r for r in sorted(pickle.load(fh)["results"], key=page_key)
-                         if r["group"] not in dev]
+        train_ref = []   # several runs (comma-separated) are pooled
+        for src in args.rescorer_from.split(","):
+            with open(Path(src) / "raw.pkl", "rb") as fh:
+                train_ref += [r for r in sorted(pickle.load(fh)["results"], key=page_key)
+                              if r["group"] not in dev]
     report = {}
     for vname, results in views.items():
         results = [dict(r, pred=dict(r["pred"])) for r in results]

@@ -86,7 +86,7 @@ paper. Full write-ups, including what was tried and dropped, are in
 | `words="auto"` (default) | Use the PDF's text layer; OCR scanned pages and pictures of tables. |
 | `words="pdf"` | Text layer only, never OCR. |
 | `words="image"` | Find tables as usual, then read each table's cells from the rendered image (for PDFs with a garbled text layer). |
-| `words="scan"` | Ignore the text layer and read every page from pixels. |
+| `words="scan"` | Ignore the text layer and read from pixels: a small net finds the tables first, and only those areas are OCR'd (about twice as fast as reading the whole page; `TABLEFIND_SCAN=page` reads the whole page). |
 | `pages=[1, 3]` | Only these pages. |
 | `ocr_engine="tesseract"` | Use an installed Tesseract instead of RapidOCR. |
 
@@ -123,7 +123,9 @@ much a grid explains them, the other is a 470 KB ONNX net that marks table
 areas on a coarse map of the page. A LightGBM model picks the real tables from
 both, and a second step splits each into rows, columns and merged cells. Text
 that runs sideways or upside down is read in a view of the page turned
-upright.
+upright. In scan mode, a third small net (4 MB ONNX) finds the tables from the
+page's pixels before any OCR, so only the table areas are read
+([results](results/scan_detector_2026-11-27.md)).
 
 <details>
 <summary><b>Reproduce the benchmark</b></summary>

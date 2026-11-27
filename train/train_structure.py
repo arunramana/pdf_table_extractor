@@ -219,9 +219,39 @@ def gutter_labels(cands, bounds):
 
 
 # ------------------------------------------------------------------ samples
+SCAN_PAD = 24.0   # margin (points) read round a table when its words come from a simulated scan
+
+
+def scan_page(t):
+    """The table's area read with OCR from a simulated scan (preset t["scan"],
+    bench/degrade.py), as scan mode reads it: padded, straightened, turned
+    upright. Words only inside that area."""
+    import degrade
+    from tablefind import ocr
+    from tablefind.loader import PageData
+    degrade.install_cache()
+    if not getattr(ocr.render, "_degraded", False):
+        degrade.install("typical")
+    degrade.use(t["scan"])
+    doc = pdfium.PdfDocument(t["pdf"])
+    doc._tf_name = Path(t["pdf"]).name
+    i = t["page"] - 1
+    W, H, rot = ocr._page_info(doc, i)
+    b = t["box"]
+    reg = (max(0.0, b[0] - SCAN_PAD), max(0.0, b[1] - SCAN_PAD), min(W, b[2] + SCAN_PAD), min(H, b[3] + SCAN_PAD))
+    views: list = []
+    ocr._add_read(views, ocr.read_area(ocr.render(doc, i, reg, ocr.DPI, pad=0.0), W, H), W, H, rot, 1)
+    doc.close()
+    views = [v for v in views if v.turn == 0]
+    return views[0] if views else PageData(W, H)
+
+
 def sample(t):
     try:
-        pd = load_pdfium(pdfium.PdfDocument(t["pdf"]), t["page"] - 1)
+        if t.get("scan"):
+            pd = scan_page(t)
+        else:
+            pd = load_pdfium(pdfium.PdfDocument(t["pdf"]), t["page"] - 1)
         P = prep(pd, t["box"])
         if P is None:
             return None
@@ -260,12 +290,25 @@ def main():
     ap.add_argument("--validate-groups")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out-dir", default=str(COLS_MODEL.parent))
+    ap.add_argument("--scan", nargs="*", default=None,
+                    help="read each table with OCR from a simulated scan, one copy per preset "
+                         "(clean, good, typical, poor); also the text layer if 'pdf' is listed")
+    ap.add_argument("--scan-mix", action="store_true",
+                    help="with --scan: every table from the text layer plus one scan, presets taken in turn")
+    ap.add_argument("--limit", type=int, default=0, help="first N training tables only")
     a = ap.parse_args()
 
     base = Path(a.fin_manifest).resolve().parent.parent
     tables = fin_tables(a.fin_manifest, base, fin_records(a.fin_gt))
     if a.extra:
         tables += html_tables(a.extra, set(json.load(open(a.extra_groups))), keep=True)
+    if a.limit:
+        tables = tables[: a.limit]
+    if a.scan and a.scan_mix:   # each table once from the text layer, once from one preset in turn
+        sc = [p for p in a.scan if p != "pdf"]
+        tables = [dict(t, scan=None) for t in tables] + [dict(t, scan=sc[i % len(sc)]) for i, t in enumerate(tables)]
+    elif a.scan:
+        tables = [dict(t, scan=None if p == "pdf" else p) for t in tables for p in a.scan]
     print(f"{len(tables)} training tables")
     smp = samples(tables, a.workers)
     print(f"{len(smp)} usable (answer key matched to the words)")

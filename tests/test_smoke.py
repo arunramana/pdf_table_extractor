@@ -285,3 +285,30 @@ def test_sideways_scan():
         tables = find_tables(buf.getvalue())
         assert len(tables) == 1 and tables[0].source == "image"
         assert tables[0].rows == find_tables(SAMPLE, pages=[1])[0].rows
+
+
+def test_detect_decode():
+    """Two tables whose insides touch stay apart: each core is one table."""
+    import numpy as np
+    from tablefind.detect import decode
+    p_in = np.zeros((40, 30), np.float32)
+    p_core = np.zeros_like(p_in)
+    p_in[2:18, 2:28] = 1
+    p_in[18:38, 2:28] = 1     # touches the first
+    p_core[6:14, 7:23] = 1
+    p_core[22:34, 7:23] = 1
+    boxes = sorted(b for b, _ in decode(p_in, p_core))
+    assert boxes == [(2, 2, 28, 18), (2, 18, 28, 38)]
+
+
+def test_scan_detector():
+    """words="scan" finds the tables from pixels first, then reads only them."""
+    if not _have_ocr():
+        return
+    import pypdfium2 as pdfium
+    from tablefind.ocr import read_views
+    doc = pdfium.PdfDocument(str(SAMPLE))
+    views = read_views(doc, 0, "scan")
+    assert views[0].det, "the detector found no table"
+    assert [t.rows for t in find_tables(SAMPLE, pages=[1], words="scan")] == \
+        [t.rows for t in find_tables(SCANNED, pages=[1])]

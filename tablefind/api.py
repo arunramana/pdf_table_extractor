@@ -27,6 +27,8 @@ from .pipeline import select, view_candidates, wrong_way
 from .structure import read_table, to_html
 
 RESCORER_PATH = Path(__file__).with_name("rescorer_lgbm.txt")
+# scan mode with the pixel detector: candidates carry DET_FEATURES too
+SCAN_RESCORER_PATH = Path(__file__).with_name("rescorer_scan_lgbm.txt")
 METHODS = ("hybrid", "nn")
 
 PdfSource = Union[str, "os.PathLike[str]", bytes, pdfium.PdfDocument]
@@ -88,7 +90,11 @@ class TableFinder:
       "image"           as "auto", then every table found is rendered and
                         its cells are read from the image (for PDFs whose
                         text layer is wrong or garbled).
-      "scan"            ignore the text layer: read the whole rendered page.
+      "scan"            ignore the text layer and read from pixels, in two
+                        stages: a small net (detect.py) boxes the tables on
+                        a 72-dpi copy of the page, then only those areas,
+                        padded, are straightened, turned upright and read
+                        with OCR. TABLEFIND_SCAN=page reads the whole page.
     """
 
     def __init__(self, method: str = "hybrid", min_score: float = 0.5, threads: int = 1,
@@ -109,6 +115,7 @@ class TableFinder:
         self.min_score = min_score
         self.net = TableNet(threads=threads)
         self._rescorer = None
+        self._scan_rescorer = None
         if method == "hybrid":
             if not RESCORER_PATH.exists():
                 raise FileNotFoundError(
@@ -140,12 +147,26 @@ class TableFinder:
             if not cands:
                 return []
             import numpy as np
-            prob = self._rescorer.predict(np.array([c[4] for c in cands]))
+            X = np.array([c[4] for c in cands])
+            prob = self._rescore(X)
             preds = [(c[2], float(p)) for c, p in zip(cands, prob)]
             where = [(c[0], c[1]) for c in cands]
         keep = select(preds, self.min_score)
         out = [(where[k][0], where[k][1], preds[k][1]) for k in keep]
         return sorted(out, key=lambda x: -x[2])
+
+    def _rescore(self, X):
+        """Rescorer probabilities; rows with the detector's features use the
+        scan rescorer (or, if it is missing, the plain one without them)."""
+        from .pipeline import FEATURES
+        if X.shape[1] == len(FEATURES):
+            return self._rescorer.predict(X)
+        if self._scan_rescorer is None and SCAN_RESCORER_PATH.exists():
+            import lightgbm as lgb
+            self._scan_rescorer = lgb.Booster(model_file=str(SCAN_RESCORER_PATH))
+        if self._scan_rescorer is not None:
+            return self._scan_rescorer.predict(X)
+        return self._rescorer.predict(X[:, :len(FEATURES)])
 
     def load(self, doc: pdfium.PdfDocument, pno: int) -> PageData:
         """Page `pno` (1-based) read as `self.words` says (its main view)."""
