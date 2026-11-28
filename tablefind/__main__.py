@@ -58,12 +58,17 @@ def main(argv=None) -> int:
                          "pdf (text layer only), image (read every table from its rendered area), "
                          "scan (OCR the whole page, ignore the text layer)")
     ap.add_argument("--ocr-engine", choices=ENGINES, default="rapidocr")
+    ap.add_argument("--fallback", action="store_true",
+                    help="Table Transformer for rows and columns of unsure tables (needs its model file)")
+    ap.add_argument("--fill-words", action="store_true",
+                    help="language model fixes low-confidence OCR words on scans (needs its model files)")
     args = ap.parse_args(argv)
 
     if args.render and not args.out:
         ap.error("--render needs --out")
     finder = TableFinder(args.method, args.min_score, words=args.words,
-                         ocr_engine=args.ocr_engine, dpi=args.dpi)
+                         ocr_engine=args.ocr_engine, dpi=args.dpi,
+                         fallback=args.fallback or None, fill_words=args.fill_words or None)
     doc = pdfium.PdfDocument(str(args.pdf))
     try:
         tables = finder.find(doc, args.pages)

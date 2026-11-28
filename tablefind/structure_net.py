@@ -129,7 +129,7 @@ def layout(P, thr_cols=0.5, thr_rows=0.5):
     return seps, rows
 
 
-def layout_blend(P, w=0.5, thr=0.5):
+def layout_blend(P, w=0.5, thr=0.5, probs=None):
     """Net and LightGBM together: each column gap and each row break is kept
     when the weighted mean of the two models' probabilities is >= thr.
     Column candidates are LightGBM's whitespace gaps; the net scores each by
@@ -154,7 +154,10 @@ def layout_blend(P, w=0.5, thr=0.5):
             i0 = int(np.clip(np.floor((a - x0) * s), 0, len(pc) - 1))
             i1 = int(np.clip(np.ceil((z - x0) * s), i0 + 1, len(pc)))
             pn.append(pc[i0:i1].max())
-        seps = L.pick_gutters(cands, w * np.array(pn) + (1 - w) * pl, thr)
+        pcol = w * np.array(pn) + (1 - w) * pl
+        seps = L.pick_gutters(cands, pcol, thr)
+        if probs is not None:
+            probs["cols"] = pcol.tolist()
 
     rows = [[0]]
     if len(lines) > 1:
@@ -168,7 +171,10 @@ def layout_blend(P, w=0.5, thr=0.5):
                 lo, hi = mid - 1.0, mid + 1.0
             a = int(np.clip(np.floor(lo), 0, len(pr) - 1))
             z = int(np.clip(np.ceil(hi), a + 1, len(pr)))
-            if w * pr[a:z].max() + (1 - w) * pl[k] >= thr:
+            q = w * pr[a:z].max() + (1 - w) * pl[k]
+            if probs is not None:
+                probs.setdefault("rows", []).append(float(q))
+            if q >= thr:
                 rows.append([k + 1])
             else:
                 rows[-1].append(k + 1)

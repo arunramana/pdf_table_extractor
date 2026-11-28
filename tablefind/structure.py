@@ -282,7 +282,7 @@ def _stack_spans(grid, stacked):
     return grid
 
 
-def read_table(pd: PageData, box, method: str = "blend"):
+def read_table(pd: PageData, box, method: str = "blend", fallback=None):
     """(box, grid). The box is trimmed when a caption above or a footnote
     below was caught inside it; the grid is rows of (text, colspan, rowspan).
 
@@ -294,6 +294,11 @@ def read_table(pd: PageData, box, method: str = "blend"):
     the hand-written rules below. "learned" falls back to "rules" if the model
     files or LightGBM are missing; "blend" and "net" fall back to "learned"
     if the net or onnxruntime is missing.
+
+    fallback=(doc, page index): when our own reading looks unsure, also ask the
+    Table Transformer (tatr.py) and use its rows and columns if a small model
+    (tatr_select.py) expects them to be better. Needs the TATR model file;
+    without it, or with method other than "blend", nothing changes.
     """
     from . import structure_learned as L
     P = L.prep(pd, box)
@@ -305,7 +310,8 @@ def read_table(pd: PageData, box, method: str = "blend"):
         if N.session() is None or L.models() is None:
             method = "learned"
         else:
-            seps, rows = N.layout_blend(P) if method == "blend" else N.layout(P)
+            probs = {}
+            seps, rows = N.layout_blend(P, probs=probs) if method == "blend" else N.layout(P)
     if method == "learned" and L.models() is not None:
         seps, rows = L.layout(P)
     elif method not in ("blend", "net"):
@@ -318,12 +324,27 @@ def read_table(pd: PageData, box, method: str = "blend"):
     grid = _apply_rowspans(grid, _ruled_rowspans(pd, box, lines, rows, seps, lh))
     if stacked:
         grid = _stack_spans(grid, stacked)
+    if fallback is not None and method == "blend":
+        grid = _tatr_fallback(fallback, pd, box, P, probs, grid)
     x0, t, x1, b = box
     if P["trimmed"][0]:
         t = max(t, min(w.top for w in lines[0]) - 1.0)
     if P["trimmed"][1]:
         b = min(b, max(w.bottom for w in lines[-1]) + 1.0)
     return (x0, t, x1, b), grid
+
+
+def _tatr_fallback(ctx, pd, box, P, probs, grid):
+    from . import tatr, tatr_select as S
+    if not tatr.available() or S.models() is None:
+        return grid
+    cheap = S.cheap_features(probs, len(P["lines"]), grid)
+    if not S.gate(cheap):
+        return grid
+    other = tatr.read(ctx[0], ctx[1], pd, box, P)
+    if other and S.choose(S.pair_features(cheap, other, grid)):
+        return other
+    return grid
 
 
 def structure(pd: PageData, box, method: str = "blend") -> list[list[tuple[str, int, int]]]:

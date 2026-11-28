@@ -96,10 +96,21 @@ class TableFinder:
                         a 72-dpi copy of the page, then only those areas,
                         padded, are straightened, turned upright and read
                         with OCR. TABLEFIND_SCAN=page reads the whole page.
+      fallback          True: on tables whose own rows and columns look unsure,
+                        also run Microsoft's Table Transformer (tatr.py) and
+                        keep its grid when a small model expects it to be
+                        better. Slower (about 0.8 s for each table it runs
+                        on) and needs the model file; default off
+                        (TABLEFIND_FALLBACK=1 turns it on).
+      fill_words        True: on scanned pages, let a small language model
+                        (fillin.py) correct OCR words read with low confidence
+                        (numbers: format only, never digits). Needs the model
+                        file; default off (TABLEFIND_FILL=1 turns it on).
     """
 
     def __init__(self, method: str = "hybrid", min_score: float = 0.5, threads: int = 1,
-                 words: str = "auto", ocr_engine: str = "rapidocr", dpi: int = 200):
+                 words: str = "auto", ocr_engine: str = "rapidocr", dpi: int = 200,
+                 fallback: Optional[bool] = None, fill_words: Optional[bool] = None):
         from .ocr import ENGINES, WORDS
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS}, not {method!r}")
@@ -114,6 +125,8 @@ class TableFinder:
             raise ImportError(f"words={words!r} needs OCR: pip install tablefind[ocr]")
         self.method = method
         self.min_score = min_score
+        self.fallback = os.environ.get("TABLEFIND_FALLBACK", "0") == "1" if fallback is None else fallback
+        self.fill_words = os.environ.get("TABLEFIND_FILL", "0") == "1" if fill_words is None else fill_words
         self.net = TableNet(threads=threads)
         self._rescorer = None
         self._scan_rescorer = None
@@ -193,7 +206,10 @@ class TableFinder:
                     srcs[i] = src
         out = []
         for (vi, box, score), src in zip(found, srcs):
-            tbox, grid = read_table(src, box)
+            if self.fill_words and _mostly_ocr(src, box):
+                from .fillin import fill_table_words
+                fill_table_words(src, box)
+            tbox, grid = read_table(src, box, fallback=(doc, pno - 1) if self.fallback else None)
             how = "image" if _mostly_ocr(src, tbox) else "pdf"
             out.append(Table(pno, tuple(view_box_to_page(src, tbox)), score, how, grid,
                              90 * views[vi].turn))
@@ -235,13 +251,15 @@ _DEFAULT: dict[tuple, TableFinder] = {}
 
 
 def find_tables(pdf: PdfSource, pages: Optional[Iterable[int]] = None,
-                method: str = "hybrid", min_score: float = 0.5, words: str = "auto") -> list[Table]:
+                method: str = "hybrid", min_score: float = 0.5, words: str = "auto",
+                fallback: Optional[bool] = None, fill_words: Optional[bool] = None) -> list[Table]:
     """Find every table in a PDF and read its rows and columns.
 
-    `words` is where the words come from; see `TableFinder`.
+    `words` is where the words come from; `fallback` and `fill_words` turn on
+    the optional Table Transformer and language-model steps; see `TableFinder`.
     The models are loaded on first use and kept for later calls.
     """
-    key = (method, min_score, words)
+    key = (method, min_score, words, fallback, fill_words)
     if key not in _DEFAULT:
-        _DEFAULT[key] = TableFinder(method, min_score, words=words)
+        _DEFAULT[key] = TableFinder(method, min_score, words=words, fallback=fallback, fill_words=fill_words)
     return _DEFAULT[key].find(pdf, pages)

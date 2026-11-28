@@ -58,7 +58,7 @@ def _font_boxes(lines):
         for w in ln:
             if w.base is not None:
                 bot = mid + 0.2 * size
-                w = Word(w.x0, bot - size, w.x1, bot, w.text, True, w.base, w.asc)
+                w = Word(w.x0, bot - size, w.x1, bot, w.text, True, w.base, w.asc, conf=w.conf)
             row.append(w)
         out.append(row)
     return out
@@ -78,7 +78,7 @@ def _join_bullets(ln, lh):
                 and ln[k + 1].text not in BULLET_CHARS):
             n = ln[k + 1]
             out.append(Word(w.x0, min(w.top, n.top), n.x1, max(w.bottom, n.bottom),
-                            w.text + " " + n.text, n.ocr, n.base, n.asc, n.turn))
+                            w.text + " " + n.text, n.ocr, n.base, n.asc, n.turn, n.conf))
             k += 2
         else:
             out.append(w)

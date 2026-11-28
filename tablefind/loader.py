@@ -33,6 +33,7 @@ class Word:
     base: float | None = None  # OCR only: baseline of the word's line
     asc: float | None = None   # OCR only: line's ink height above the baseline
     turn: int = 0          # quarter turns that make the word upright on its page (orient.py)
+    conf: float | None = None  # OCR only: the recogniser's confidence in the word (0..1)
 
 
 @dataclass

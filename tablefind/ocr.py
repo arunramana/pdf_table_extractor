@@ -344,11 +344,11 @@ def _tight_words(img: np.ndarray, lines, scale: float):
         h = band[1] - band[0]
         top, bot = band[0] - 0.15 * h, band[1] + 0.1 * h
         base, asc = _baseline(ink, cbox, band, scale)
-        for x0, t, x1, b, text in words:
+        for x0, t, x1, b, text, *cf in words:
             e = _ink_extent(ink, x0 - 1, band[0], x1 + 1, band[1] - 1)
             if e is not None:
                 x0, x1 = e[0], e[2]
-            out.append((x0, top, x1, bot, text, base, asc))
+            out.append((x0, top, x1, bot, text, base, asc, cf[0] if cf else None))
     return out
 
 
@@ -397,17 +397,20 @@ def _words_rapidocr(img: np.ndarray, scale: float, res=None):
         return []
     lines = []
     wres = getattr(res, "word_results", None) or [None] * len(res.txts)
-    for txt, box, words in zip(res.txts, res.boxes, wres):
+    scores = getattr(res, "scores", None) or [None] * len(res.txts)
+    for txt, box, words, lconf in zip(res.txts, res.boxes, wres, scores):
+        lconf = None if lconf is None else float(lconf)
         box = np.asarray(box)
         lbox = (box[:, 0].min(), box[:, 1].min(), box[:, 0].max(), box[:, 1].max())
         ws = []
         if not words:
-            ws = _split_line(txt, *lbox)
+            ws = [w + (lconf,) for w in _split_line(txt, *lbox)]
         else:  # word_results splits Latin text at spaces
-            for wt, _, wb in words:
+            for wt, wc, wb in words:
                 wb = np.asarray(wb)
                 if wt.strip():
-                    ws += _split_line(wt.strip(), wb[:, 0].min(), lbox[1], wb[:, 0].max(), lbox[3])
+                    ws += [w + (float(wc),) for w in
+                           _split_line(wt.strip(), wb[:, 0].min(), lbox[1], wb[:, 0].max(), lbox[3])]
         lines.append((lbox, ws))
     return _tight_words(img, lines, scale)
 
@@ -441,10 +444,11 @@ def image_words(r: Raster, engine: str = "rapidocr", res=None) -> list[Word]:
     words = []
     for x0, t, x1, b, text, *bl in raw:
         X0, T, X1, B = r.to_page(float(x0), float(t), float(x1), float(b))
-        base = asc = None
-        if bl:  # baseline and ink height above it (rapidocr)
+        base = asc = conf = None
+        if bl:  # baseline and ink height above it, confidence (rapidocr)
             base, asc = r.top + bl[0] / r.scale, bl[1] / r.scale
-        words.append(Word(X0, T, X1, B, text, True, base, asc))
+            conf = bl[2] if len(bl) > 2 else None
+        words.append(Word(X0, T, X1, B, text, True, base, asc, conf=conf))
     words.sort(key=lambda w: (round(w.top), w.x0))
     return words
 
