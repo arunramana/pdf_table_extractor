@@ -194,20 +194,29 @@ def _overlap(a0, a1, b0, b1) -> float:
     return max(0.0, min(a1, b1) - max(a0, b0)) / max(1e-6, a1 - a0)
 
 
-def read(doc, index: int, pd, box, P=None):
-    """Grid of (text, colspan, rowspan) rows for `box` on page `index` (0-based)
-    of `doc`, using the words of `pd`; None if the model is missing or finds
-    no rows and columns. Upright views only (pd.turn == 0)."""
+def objects(doc, index: int, pd, box):
+    """TATR objects for `box` on page `index` and the page-points -> pixels map,
+    or (None, None) if the model is missing or the view is not upright."""
     if session() is None or getattr(pd, "turn", 0) != 0:
-        return None
+        return None, None
     from .ocr import render
     x0, t, x1, b = box
     side = max(x1 - x0, b - t) + 2 * PAD
     dpi = max(36, min(300, int(72 * MAX_SIDE / max(1.0, side))))
     r = render(doc, index, box, dpi=dpi, pad=PAD)
     if r.img.size == 0:
+        return None, None
+    return detect(r.img), (lambda x, y: ((x - r.x0) * r.scale, (y - r.top) * r.scale))
+
+
+def read(doc, index: int, pd, box, P=None, found=None):
+    """Grid of (text, colspan, rowspan) rows for `box` on page `index` (0-based)
+    of `doc`, using the words of `pd`; None if the model is missing or finds
+    no rows and columns. Upright views only (pd.turn == 0). `found`: the
+    result of `objects`, when already at hand."""
+    objs, to_img = found if found is not None else objects(doc, index, pd, box)
+    if objs is None:
         return None
-    objs = detect(r.img)
     if P is None:
         from . import structure_learned as L
         P = L.prep(pd, box)
@@ -215,4 +224,60 @@ def read(doc, index: int, pd, box, P=None):
         return None
     # the words tablefind itself would place: leaders dropped, caption and footnote trimmed
     words = [w for ln in P["lines"] for w in ln if w.text.strip()]
-    return grid_from_objects(objs, words, lambda x, y: ((x - r.x0) * r.scale, (y - r.top) * r.scale))
+    return grid_from_objects(objs, words, to_img)
+
+
+def line_rows(objs, P, to_img):
+    """The TATR row of each text line of P (by most of its words), or None per line."""
+    rows = _nms_1d([o for o in objs if o[0] == "row"], 1, 3)
+    if not rows:
+        return None
+    cuts = _bounds(rows, 1, 3)
+    out = []
+    for ln in P["lines"]:
+        votes = [_index(to_img((w.x0 + w.x1) / 2, (w.top + w.bottom) / 2)[1], cuts) for w in ln]
+        out.append(max(set(votes), key=votes.count))
+    return out
+
+
+def column_cuts(objs, to_img, x_from_img):
+    """Page x of the cuts between TATR's columns."""
+    cols = _nms_1d([o for o in objs if o[0] == "column"], 0, 2)
+    return [x_from_img(c) for c in _bounds(cols, 0, 2)]
+
+
+def mix(P, probs, objs, to_img, tau_rows: float = 0.5, tau_cols: float = 0.5):
+    """Not used by the pipeline (results/grid_mix_2026-11-29.md: always taking
+    TATR's boundaries beat every threshold, and picking a whole grid beat both).
+    Our layout and TATR's, decision by decision: each row break (between two
+    neighbouring lines) and each candidate column gap is taken from our models
+    when they are sure (|p - 0.5| * 2 >= tau), otherwise from TATR. Returns
+    (column separators, rows as lists of line indexes), or None."""
+    from . import structure_learned as L
+    lr = line_rows(objs, P, to_img)
+    if lr is None:
+        return None
+    pr = probs.get("rows", [])
+    rows = [[0]]
+    for k in range(1, len(P["lines"])):
+        p = pr[k - 1] if k - 1 < len(pr) else 0.5
+        brk = (p >= 0.5) if abs(p - 0.5) * 2 >= tau_rows else (lr[k] != lr[k - 1])
+        if brk:
+            rows.append([k])
+        else:
+            rows[-1].append(k)
+    cands = probs.get("cands", [])
+    pc = probs.get("cols", [])
+    # pixels -> page x: invert to_img on two points
+    a0, _ = to_img(0.0, 0.0)
+    a1, _ = to_img(100.0, 0.0)
+    sc = (a1 - a0) / 100.0
+    cuts = column_cuts(objs, to_img, lambda px: (px - a0) / sc)
+    score = []
+    for (a, z), p in zip(cands, pc):
+        if abs(p - 0.5) * 2 >= tau_cols:
+            score.append(p)
+        else:
+            score.append(0.9 if any(a - 1.0 <= c <= z + 1.0 for c in cuts) else 0.1)
+    seps = L.pick_gutters([(a, z, None) for a, z in cands], score, 0.5) if cands else []
+    return seps, rows

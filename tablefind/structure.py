@@ -33,6 +33,7 @@ Cells
 from __future__ import annotations
 
 import os
+import re
 
 import html as _html
 
@@ -295,7 +296,8 @@ def read_table(pd: PageData, box, method: str = "blend", fallback=None):
     files or LightGBM are missing; "blend" and "net" fall back to "learned"
     if the net or onnxruntime is missing.
 
-    fallback=(doc, page index): when our own reading looks unsure, also ask the
+    fallback=(doc, page index[, "all"]): when our own reading looks unsure (or
+    always, with "all"), also ask the
     Table Transformer (tatr.py) and use its rows and columns if a small model
     (tatr_select.py) expects them to be better. Needs the TATR model file;
     without it, or with method other than "blend", nothing changes.
@@ -317,13 +319,7 @@ def read_table(pd: PageData, box, method: str = "blend", fallback=None):
     elif method not in ("blend", "net"):
         seps, _ = _column_separators(sigs, box, lh, P["vr"])
         rows = _rows(lines, sigs, P["hr"], lh, len(seps) + 1, seps)
-    stacked = set()
-    if HEADER_SPLIT:
-        rows, stacked = _split_header_rows(lines, sigs, seps, rows)
-    grid = _grid(lines, sigs, seps, rows)
-    grid = _apply_rowspans(grid, _ruled_rowspans(pd, box, lines, rows, seps, lh))
-    if stacked:
-        grid = _stack_spans(grid, stacked)
+    grid = finish(pd, box, P, seps, rows)
     if fallback is not None and method == "blend":
         grid = _tatr_fallback(fallback, pd, box, P, probs, grid)
     x0, t, x1, b = box
@@ -334,12 +330,29 @@ def read_table(pd: PageData, box, method: str = "blend", fallback=None):
     return (x0, t, x1, b), grid
 
 
+def finish(pd, box, P, seps, rows, stack_split=None):
+    """Grid of (text, colspan, rowspan) rows from column separators and rows of
+    line indexes: stacked values split, header rows split (if on), cells
+    placed, ruled row spans applied."""
+    lines, sigs, lh = P["lines"], P["sigs"], P["lh"]
+    if STACK_SPLIT if stack_split is None else stack_split:
+        rows = _split_stacked(lines, sigs, seps, rows)
+    stacked = set()
+    if HEADER_SPLIT:
+        rows, stacked = _split_header_rows(lines, sigs, seps, rows)
+    grid = _grid(lines, sigs, seps, rows)
+    grid = _apply_rowspans(grid, _ruled_rowspans(pd, box, lines, rows, seps, lh))
+    if stacked:
+        grid = _stack_spans(grid, stacked)
+    return grid
+
+
 def _tatr_fallback(ctx, pd, box, P, probs, grid):
     from . import tatr, tatr_select as S
     if not tatr.available() or S.models() is None:
         return grid
     cheap = S.cheap_features(probs, len(P["lines"]), grid)
-    if not S.gate(cheap):
+    if not (len(ctx) > 2 and ctx[2] == "all") and not S.gate(cheap):
         return grid
     other = tatr.read(ctx[0], ctx[1], pd, box, P)
     if other and S.choose(S.pair_features(cheap, other, grid)):
@@ -350,6 +363,56 @@ def _tatr_fallback(ctx, pd, box, P, probs, grid):
 def structure(pd: PageData, box, method: str = "blend") -> list[list[tuple[str, int, int]]]:
     """Grid of rows; each cell is (text, colspan, rowspan). See read_table."""
     return read_table(pd, box, method)[1]
+
+
+_NUM = re.compile(r"^[\s$€£(+\-–−]*\d[\d.,\s]*[)%]*$")
+STACK_SPLIT = os.environ.get("TABLEFIND_STACK_SPLIT", "1") != "0"
+
+
+def _line_cells(lines, sigs, seps):
+    """Per line: {column: text} (a cell counts in the column where it starts)."""
+    out = []
+    for k in range(len(lines)):
+        d = {}
+        for c in sigs[k]:
+            col = sum(1 for s in seps if c.x0 + 0.5 > s)
+            ws = [w.text for w in lines[k] if c.x0 - 0.1 <= w.x0 and w.x1 <= c.x1 + 0.1]
+            d[col] = (d.get(col, "") + " " + " ".join(ws)).strip()
+        out.append(d)
+    return out
+
+
+def _split_stacked(lines, sigs, seps, rows):
+    """Split a row where two of its lines each hold a short value of their own
+    in the same column ("non" over "non", a number over a number): two values
+    stacked in one cell are two rows. A value is short if it is a number, or a
+    one-word text that is a whole cell of that column at least 3 times in the
+    table (yes / no / n.a.). Wrapped text is not split: its lines are not
+    values of their own."""
+    if not seps or all(len(r) == 1 for r in rows):
+        return rows
+    cells = _line_cells(lines, sigs, seps)
+    from collections import Counter
+    seen = Counter((c, t) for d in cells for c, t in d.items())
+
+    def value(c, t):
+        return bool(_NUM.match(t)) or (len(t.split()) == 1 and len(t) <= 6 and seen[c, t] >= 3)
+
+    out = []
+    for row in rows:
+        cur = [row[0]]
+        held = {c for c, t in cells[row[0]].items() if c > 0 and value(c, t)}   # columns with a value
+        for k in row[1:]:
+            b = cells[k]
+            mine = {c for c, t in b.items() if c > 0 and value(c, t)}
+            if held & mine:
+                out.append(cur)
+                cur, held = [k], mine
+            else:
+                cur.append(k)
+                held |= mine
+        out.append(cur)
+    return out
 
 
 def _grid(lines, sigs, seps, rows):

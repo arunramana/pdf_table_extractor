@@ -158,6 +158,7 @@ def layout_blend(P, w=0.5, thr=0.5, probs=None):
         seps = L.pick_gutters(cands, pcol, thr)
         if probs is not None:
             probs["cols"] = pcol.tolist()
+            probs["cands"] = [(a, z) for a, z, _ in cands]
 
     rows = [[0]]
     if len(lines) > 1:

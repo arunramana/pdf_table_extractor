@@ -97,6 +97,7 @@ class TableFinder:
                         padded, are straightened, turned upright and read
                         with OCR. TABLEFIND_SCAN=page reads the whole page.
       fallback          True: on tables whose own rows and columns look unsure,
+                        ("all": on every table, a little more accurate, slower)
                         also run Microsoft's Table Transformer (tatr.py) and
                         keep its grid when a small model expects it to be
                         better. Slower (about 0.8 s for each table it runs
@@ -110,7 +111,7 @@ class TableFinder:
 
     def __init__(self, method: str = "hybrid", min_score: float = 0.5, threads: int = 1,
                  words: str = "auto", ocr_engine: str = "rapidocr", dpi: int = 200,
-                 fallback: Optional[bool] = None, fill_words: Optional[bool] = None):
+                 fallback: Union[bool, str, None] = None, fill_words: Optional[bool] = None):
         from .ocr import ENGINES, WORDS
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS}, not {method!r}")
@@ -125,7 +126,8 @@ class TableFinder:
             raise ImportError(f"words={words!r} needs OCR: pip install tablefind[ocr]")
         self.method = method
         self.min_score = min_score
-        self.fallback = os.environ.get("TABLEFIND_FALLBACK", "0") == "1" if fallback is None else fallback
+        env = os.environ.get("TABLEFIND_FALLBACK", "0")
+        self.fallback = ({"1": True, "all": "all"}.get(env, False)) if fallback is None else fallback
         self.fill_words = os.environ.get("TABLEFIND_FILL", "0") == "1" if fill_words is None else fill_words
         self.net = TableNet(threads=threads)
         self._rescorer = None
@@ -209,7 +211,10 @@ class TableFinder:
             if self.fill_words and _mostly_ocr(src, box):
                 from .fillin import fill_table_words
                 fill_table_words(src, box)
-            tbox, grid = read_table(src, box, fallback=(doc, pno - 1) if self.fallback else None)
+            ctx = None
+            if self.fallback:
+                ctx = (doc, pno - 1, "all") if self.fallback == "all" else (doc, pno - 1)
+            tbox, grid = read_table(src, box, fallback=ctx)
             how = "image" if _mostly_ocr(src, tbox) else "pdf"
             out.append(Table(pno, tuple(view_box_to_page(src, tbox)), score, how, grid,
                              90 * views[vi].turn))
@@ -252,7 +257,7 @@ _DEFAULT: dict[tuple, TableFinder] = {}
 
 def find_tables(pdf: PdfSource, pages: Optional[Iterable[int]] = None,
                 method: str = "hybrid", min_score: float = 0.5, words: str = "auto",
-                fallback: Optional[bool] = None, fill_words: Optional[bool] = None) -> list[Table]:
+                fallback: Union[bool, str, None] = None, fill_words: Optional[bool] = None) -> list[Table]:
     """Find every table in a PDF and read its rows and columns.
 
     `words` is where the words come from; `fallback` and `fill_words` turn on
