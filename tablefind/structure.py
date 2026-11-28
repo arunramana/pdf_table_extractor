@@ -32,6 +32,8 @@ Cells
 
 from __future__ import annotations
 
+import os
+
 import html as _html
 
 from .loader import PageData, Word
@@ -198,6 +200,88 @@ def _rows(lines, sigs, hrules, lh, ncols, seps):
     return rows
 
 
+# off by default: +0.003 on ICDAR, but -0.003 on the BRGM dev pages
+HEADER_SPLIT = os.environ.get("TABLEFIND_HEADER_SPLIT", "0") == "1"
+HEADER_ROWS = 1   # only the first row of a table is looked at
+HEADER_CENTRE = 0.15  # a group label sits centred over its columns (share of their width)
+
+
+def _split_header_rows(lines, sigs, seps, rows):
+    """A header row read as one, but holding a label over a group of columns
+    with that group's own labels under it ("Rodent seen" over "no.", "(%)"):
+    split the row under the group label. Returns the rows and, for each split,
+    (upper row index, columns the group labels span) for `_stack_spans`."""
+    def col_of(x):
+        return sum(1 for q in seps if x > q)
+
+    out, stacked = [], set()
+    for ri, row in enumerate(rows):
+        if ri >= HEADER_ROWS or len(row) < 2 or not seps:
+            out.append(row)
+            continue
+        cut = None
+        for j in range(1, len(row)):
+            spans = []
+            for k in row[:j]:
+                for c in sigs[k]:
+                    a, z = col_of(c.x0 + 0.5), col_of(c.x1 - 0.5)
+                    if z > a:
+                        left = seps[a - 1] if a > 0 else min(q.x0 for kk in row for q in lines[kk])
+                        right = seps[z] if z < len(seps) else max(q.x1 for kk in row for q in lines[kk])
+                        if abs((c.x0 + c.x1) / 2 - (left + right) / 2) <= HEADER_CENTRE * (right - left):
+                            spans.append((a, z))
+            if not spans:
+                continue
+            ok = False
+            for a, z in spans:
+                starts = {col_of(c.x0 + 0.5) for k in row[j:] for c in sigs[k]
+                          if a <= col_of(c.x0 + 0.5) and col_of(c.x1 - 0.5) <= z}
+                if len(starts) >= 2:
+                    ok = True
+            if ok:
+                cut = (j, frozenset(c for a, z in spans for c in range(a, z + 1)))
+                break
+        if cut is None:
+            out.append(row)
+            continue
+        j, under = cut
+        stacked.add((len(out), under))
+        out += [row[:j], row[j:]]
+    return out, {r: u for r, u in stacked}
+
+
+def _stack_spans(grid, stacked):
+    """After `_split_header_rows`: in the columns no group label spans, the
+    upper and lower parts are one cell (a label that runs over both rows),
+    joined into the upper cell with rowspan 2."""
+    grid = [list(r) for r in grid]
+    for r, under in sorted(stacked.items(), reverse=True):
+        if r + 1 >= len(grid):
+            continue
+        def starts(row):
+            out, c = {}, 0
+            for i, cell in enumerate(row):
+                out[c] = i
+                c += cell[1]
+            return out
+        if any(cell[2] > 1 for cell in grid[r] + grid[r + 1]):
+            continue
+        up, lo = starts(grid[r]), starts(grid[r + 1])
+        drop = []
+        for c, iu in up.items():
+            cu = grid[r][iu]
+            if c in under or cu[2] != 1 or c not in lo:
+                continue
+            il = lo[c]
+            cl = grid[r + 1][il]
+            if cl[1] != cu[1] or cl[2] != 1:
+                continue
+            grid[r][iu] = ((cu[0] + " " + cl[0]).strip(), cu[1], 2)
+            drop.append(il)
+        grid[r + 1] = [cell for i, cell in enumerate(grid[r + 1]) if i not in set(drop)]
+    return grid
+
+
 def read_table(pd: PageData, box, method: str = "blend"):
     """(box, grid). The box is trimmed when a caption above or a footnote
     below was caught inside it; the grid is rows of (text, colspan, rowspan).
@@ -227,8 +311,13 @@ def read_table(pd: PageData, box, method: str = "blend"):
     elif method not in ("blend", "net"):
         seps, _ = _column_separators(sigs, box, lh, P["vr"])
         rows = _rows(lines, sigs, P["hr"], lh, len(seps) + 1, seps)
+    stacked = set()
+    if HEADER_SPLIT:
+        rows, stacked = _split_header_rows(lines, sigs, seps, rows)
     grid = _grid(lines, sigs, seps, rows)
     grid = _apply_rowspans(grid, _ruled_rowspans(pd, box, lines, rows, seps, lh))
+    if stacked:
+        grid = _stack_spans(grid, stacked)
     x0, t, x1, b = box
     if P["trimmed"][0]:
         t = max(t, min(w.top for w in lines[0]) - 1.0)

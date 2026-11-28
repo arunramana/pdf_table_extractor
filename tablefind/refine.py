@@ -1,16 +1,19 @@
-"""Fix two common mistakes in a found table box, using only the PDF's words.
+"""Fix common mistakes in a found table box, using only the PDF's words and rules.
 
 1. Two tables stacked in one box, with the second table's caption
    ("Table 7.5 ...") between them: split the box at the caption.
 2. A table set beside a column of body text (two-column pages): the box
    spans both. Trim the box to the side that is not running prose.
+3. Two ruled tables side by side, each in its own border: split the box at
+   the empty gap between the borders (and drop any box that runs across it).
 
-Both run after the boxes are chosen and before rows and columns are read.
-They return the box unchanged when they are not sure.
+They run before the boxes are chosen, and the rescorer picks between readings.
+Each returns the box unchanged when it is not sure.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from statistics import median
 
@@ -22,6 +25,7 @@ from .loader import PageData, Word
 CAPTION_RE = re.compile(r"^\s*(table|tab\.|tbl\.|tableau)\s*[0-9IVX]+[.:\s-]", re.IGNORECASE)
 NUM_RE = re.compile(r"^[\$€£(]*[-–+]?[\d.,]+%?\)?$")
 PAD = 1.0
+SIDE_SPLIT = os.environ.get("TABLEFIND_SIDE_SPLIT", "1") != "0"
 
 
 def _words_in(pd: PageData, box) -> list[Word]:
@@ -55,6 +59,78 @@ def split_at_captions(pd: PageData, box) -> list[tuple]:
             out.append(_extent(part, box))
         start = k + 1
     return out if len(out) >= 2 else [tuple(box)]
+
+
+SIDE_GAP = 4.0      # least gap between two side-by-side tables' borders (points)
+SIDE_RULE = 0.7     # each border runs this share of the box's height
+
+
+def _gaps_x(words, vsegs, hsegs, box) -> list[tuple]:
+    x0, t, x1, b = box
+    h = b - t
+    tall = sorted({round(v[0], 1) for v in vsegs
+                   if x0 + 5 < v[0] < x1 - 5 and min(v[3], b) - max(v[1], t) >= SIDE_RULE * h})
+    hs = [s for s in hsegs if t - 2 <= s[1] <= b + 2]
+    cuts = []
+    for xa, xb in zip(tall, tall[1:]):
+        if xb - xa < SIDE_GAP or xb - xa > 60:
+            continue
+        if any(w[2] > xa + 0.5 and w[0] < xb - 0.5 for w in words):
+            continue          # text in the gap
+        if any(s[0] < xa + 0.5 and s[2] > xb - 0.5 for s in hs):
+            continue          # a row rule runs across: one table
+        if sum(1 for w in words if w[2] <= xa) >= 4 and sum(1 for w in words if w[0] >= xb) >= 4:
+            cuts.append((xa, t, xb, b))
+    return cuts
+
+
+def side_gaps(pd: PageData, box) -> list[tuple]:
+    """Gaps between two ruled tables side by side inside `box`, as (x0, top,
+    x1, bottom): an empty gap with a tall vertical rule on each side
+    (each table's own border) and no horizontal rule crossing it. Inside one
+    ruled table a column gap has a single rule, and the row rules run across
+    it."""
+    x0, t, x1, b = box
+    if b <= t or x1 <= x0 or not pd.vsegs or not pd.hsegs:
+        return []
+    ws = _words_in(pd, box)
+    # text-layer PDFs only: rules found in scans are broken and doubled, and
+    # the test cut real scanned tables apart (real scans, 7 of 212 lost)
+    if len(ws) < 8 or sum(w.ocr for w in ws) > 0.5 * len(ws):
+        return []
+    words = [(w.x0, w.top, w.x1, w.bottom) for w in ws]
+    # Only side by side: the same test across rows (tables one above the
+    # other) split ruled financial tables at their double rules (BRGM -0.024,
+    # FinTabNet -0.018), so it is not done.
+    return _gaps_x(words, pd.vsegs, pd.hsegs, box)
+
+
+def split_side_by_side(pd: PageData, box) -> list[tuple]:
+    """`box` cut at its `side_gaps`, each part shrunk to its words."""
+    cuts = side_gaps(pd, box)
+    if not cuts:
+        return [tuple(box)]
+    words = _words_in(pd, box)
+    parts, left = [], box[0]
+    for xa, _, xb, _ in cuts:
+        parts.append((left, box[1], xa + PAD, box[3]))
+        left = xb - PAD
+    parts.append((left, box[1], box[2], box[3]))
+    out = []
+    for p in parts:
+        part = [w for w in words if p[0] - 1 <= (w.x0 + w.x1) / 2 <= p[2] + 1
+                and p[1] - 1 <= (w.top + w.bottom) / 2 <= p[3] + 1]
+        if len(part) >= 4:
+            out.append(_extent(part, p))
+    return out if len(out) >= 2 else [tuple(box)]
+
+
+def across_gap(box, gaps) -> bool:
+    """Does `box` run across one of `gaps` (from `side_gaps`)?"""
+    for xa, t, xb, b in gaps:
+        if box[0] < xa and box[2] > xb and min(box[3], b) - max(box[1], t) > 0.5 * (b - t):
+            return True
+    return False
 
 
 def _prose_side(segs, width) -> bool:
@@ -133,7 +209,8 @@ def variants(pd: PageData, box) -> list[tuple[tuple, list[float]]]:
     """Other readings of a candidate box: split at inner captions and/or
     trimmed beside body text, each with its REFINE_FEATURES row. Empty when
     nothing applies. The rescorer chooses between a box and its variants."""
-    parts = split_at_captions(pd, box)
+    parts = [q for p in split_at_captions(pd, box) for q in
+             (split_side_by_side(pd, p) if SIDE_SPLIT else [p])]
     split = len(parts) > 1
     out = []
     a0 = max(1e-6, (box[2] - box[0]) * (box[3] - box[1]))
