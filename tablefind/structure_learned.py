@@ -64,6 +64,28 @@ def _font_boxes(lines):
     return out
 
 
+BULLETS = os.environ.get("TABLEFIND_BULLETS", "1") != "0"
+BULLET_CHARS = set("•▪◦‣∙")
+
+
+def _join_bullets(ln, lh):
+    """A list bullet ("•") and the word after it as one word, so the bullets
+    do not make a column of their own."""
+    out, k = [], 0
+    while k < len(ln):
+        w = ln[k]
+        if (w.text in BULLET_CHARS and k + 1 < len(ln) and ln[k + 1].x0 - w.x1 < 3 * lh
+                and ln[k + 1].text not in BULLET_CHARS):
+            n = ln[k + 1]
+            out.append(Word(w.x0, min(w.top, n.top), n.x1, max(w.bottom, n.bottom),
+                            w.text + " " + n.text, n.ocr, n.base, n.asc, n.turn))
+            k += 2
+        else:
+            out.append(w)
+            k += 1
+    return out
+
+
 def prep(pd, box):
     """Words, lines, cells and rules of one table box."""
     from .structure import _drop_spaced_leaders, _rules_in, _words_in
@@ -76,6 +98,8 @@ def prep(pd, box):
         words = [w for ln in lines for w in ln]
     lh = median(w.bottom - w.top for w in words) or 10.0
     lines = [ln for ln in (_clean_line(_drop_spaced_leaders(ln)) for ln in lines) if ln]
+    if BULLETS:
+        lines = [_join_bullets(ln, lh) for ln in lines]
     if not lines:
         return None
     sigs = signatures(lines, lh, sp_max=SP_MAX * lh)
@@ -89,12 +113,26 @@ def prep(pd, box):
 
 
 CAPTION_RE = re.compile(r"^(table|tab\.|figure|fig\.|exhibit|chart)\s*[\dIVX]", re.I)
+# "Table 4:", "Table A-1.", "Figure 3.2 -": a caption even when its words are spread
+# into several cells
+CAPTION_STRONG_RE = re.compile(
+    r"^(table|tab\.|figure|fig\.|exhibit|chart)\s*[A-Z]?[-.]?\s?[\dIVX]+(\.\d+)*[a-z]?\s*[.:\-–]\s", re.I)
+CAPTION_GAP = float(os.environ.get("TABLEFIND_CAPTION_GAP", "0.5"))  # line heights
 NOTE_RE = re.compile(r"^(sources?|notes?|n\.b\.|\*+|[†‡§¹²³⁴⁵]|\(?[a-z0-9]\)|[a-z0-9]\))\s*[:.]?\s", re.I)
 
 
 def _prose(text: str) -> bool:
     """A sentence rather than a cell: several words ending like a sentence."""
     return len(text.split()) >= 6 and text.rstrip()[-1:] in ".:;"
+
+
+def _height(ln):
+    return median(w.bottom - w.top for w in ln)
+
+
+def _gap(a, b):
+    """Space between two lines (top of b less bottom of a)."""
+    return median(w.top for w in b) - median(w.bottom for w in a)
 
 
 def _trim(lines, sigs):
@@ -104,8 +142,14 @@ def _trim(lines, sigs):
     def text(k):
         return " ".join(w.text for w in lines[k])
     a, z = 0, len(lines)
-    while z - a > 2 and len(sigs[a]) == 1 and (CAPTION_RE.match(text(a)) or _prose(text(a))):
+    while z - a > 2 and ((len(sigs[a]) == 1 and (CAPTION_RE.match(text(a)) or _prose(text(a))))
+                         or (CAPTION_STRONG_RE.match(text(a)) and CAPTION_GAP > 0)):
+        cap = CAPTION_RE.match(text(a)) or CAPTION_STRONG_RE.match(text(a))
         a += 1
+        # a caption's second line, set tight under it
+        while (cap and z - a > 2 and len(sigs[a]) == 1 and not CAPTION_RE.match(text(a))
+               and _gap(lines[a - 1], lines[a]) < CAPTION_GAP * _height(lines[a - 1])):
+            a += 1
     while z - a > 2 and len(sigs[z - 1]) == 1 and (NOTE_RE.match(text(z - 1)) or _prose(text(z - 1))):
         z -= 1
     return lines[a:z], sigs[a:z], a

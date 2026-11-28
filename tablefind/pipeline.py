@@ -12,7 +12,7 @@ from .geometry import overlap_small
 from .loader import PageData
 from .nn import TableNet, box_prob
 from .orient import view_box_to_page
-from .refine import NO_REFINE, REFINE_FEATURES, variants
+from .refine import NO_REFINE, REFINE_FEATURES, SIDE_SPLIT, across_gap, side_gaps, variants
 
 # One row per candidate: the alignment features, then what the net thinks of
 # it, then whether it is a split/trimmed variant of another candidate.
@@ -52,6 +52,10 @@ def hybrid_candidates(pd: PageData, net: TableNet) -> list[tuple[BoxT, float, li
             seen.add(nb)
             inner, ring = box_prob(p, nb, pd)
             out.append((nb, s, f[:na] + [f[na], inner, ring, f[na + 3]] + rf))
+    if SIDE_SPLIT:   # tables side by side: no box may run across the gap between them
+        gaps = [g for b, _, _ in out for g in side_gaps(pd, b)]
+        if gaps:
+            out = [c for c in out if not across_gap(c[0], gaps)]
     return out
 
 
