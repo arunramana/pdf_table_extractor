@@ -47,7 +47,7 @@ PAPER = {  # results.csv of the paper: Raw, Topology, Content, TEDS
     ("icdar", "pymupdf"): (0.76, 0.59, 0.51, 0.49),
     ("icdar", "docling"): (0.99, 0.97, 0.90, 0.90),
 }
-BASELINES = ("pdfplumber", "pymupdf", "camelot_lattice")
+BASELINES = ("pdfplumber", "pymupdf", "camelot_lattice", "docling")  # docling: bench/run_docling_structure.py
 
 
 # ------------------------------------------------------------ the paper's adapters

@@ -16,8 +16,8 @@ Python lists, HTML or JSON. It reads the PDF's own words and drawn lines, so
 born-digital pages need no rendering at all, and it falls back to OCR for
 scanned pages.
 
-- **Accurate:** 0.82 on BRGM and 0.84 on ICDAR-2013, against Docling's 0.80 and 0.90.
-- **Fast:** about 60 ms a page on one CPU core for PDFs with a text layer.
+- **Accurate:** 0.89 on FinTabNet's financial tables (Docling: 0.80), 0.85 on ICDAR-2013 (Docling: 0.90), 0.82 on BRGM (Docling: 0.92).
+- **Fast:** about 70 ms a page on one CPU core for PDFs with a text layer, over 100 times faster than Docling on the same pages.
 - **Light:** four small dependencies (numpy, onnxruntime, LightGBM, pypdfium2) and under 5 MB of models.
 - **Handles the awkward cases:** scans, pictures of tables, sideways and upside-down pages.
 - **MIT licensed,** so you can use it at work.
@@ -67,17 +67,19 @@ tablefind scan.pdf --words scan            # read every page from pixels (OCR)
 
 Content score (GriTS-Con, 0 to 1, higher is better) on the public benchmark
 from [this November 2025 paper](https://arxiv.org/abs/2511.16134), with
-answer-key pages used for tuning left out:
+answer-key pages used for tuning left out. Docling was run on the same pages
+and scored with the same code:
 
-| Dataset | Tables | **tablefind** | Docling |
-| --- | ---: | ---: | ---: |
-| Table-BRGM | 307 | **0.818** | 0.80 |
-| ICDAR-2013 | 141 | **0.839** | 0.90 |
-| FinTabNet | 746 | **0.892** | – |
+| Dataset | Tables | **tablefind** | Docling 2.154 | Docling in the paper |
+| --- | ---: | ---: | ---: | ---: |
+| Table-BRGM | 307 | 0.822 | **0.919** | 0.80 |
+| ICDAR-2013 | 141 | 0.852 | **0.895** | 0.90 |
+| FinTabNet | 746 | **0.890** | 0.796 | – |
 
-Docling's scores are the ones published in the paper; FinTabNet is not in the
-paper. Full write-ups, including what was tried and dropped, are in
-[`results/`](results/) ([latest](results/sideways_tables_2026-11-25.md)).
+Median time per page on one CPU thread: tablefind 0.07 s, Docling 8.6 s.
+Method, all scores, speed, install size and how to rerun everything:
+[BENCHMARKS.md](BENCHMARKS.md). Write-ups of each change, including what was
+tried and dropped, are in [`results/`](results/).
 
 ## Options
 
