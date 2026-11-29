@@ -134,6 +134,65 @@ def fintabnet(out, limit, workers):
     print("fintabnet samples", len(res), "of", len(tabs))
 
 
+def _silver_one(job):
+    """A table with an HTML answer key from another tool (Docling): words matched to its
+    cells by text (train_structure.align), each cell's box = its words' boxes."""
+    import os
+    import pypdfium2 as pdfium
+    os.environ["TABLEFIND_WORDS"] = "pdf"
+    import train_structure as TS
+    from methods import Docs, load_views
+    from tablefind import structure_learned as L
+    from tablefind.ocr import render
+    rec, out, k = job
+    docs = Docs(rec["pdf"])
+    try:
+        v = load_views(docs, rec["page"] - 1)[0]
+        P = L.prep(v, rec["box"])
+        if P is None:
+            return None
+        cells = TS.gt_cells(rec["docling"])
+        if not cells:
+            return None
+        amap, rate = TS.align(P["lines"], cells)
+        if rate < 0.9:
+            return None
+        boxes = {}
+        for ln in P["lines"]:
+            for w in ln:
+                ci = amap.get(id(w))
+                if ci is not None:
+                    b = boxes.get(ci)
+                    boxes[ci] = (w.x0, w.top, w.x1, w.bottom) if b is None else                         (min(b[0], w.x0), min(b[1], w.top), max(b[2], w.x1), max(b[3], w.bottom))
+        for ci, c in enumerate(cells):
+            c["bbox"] = boxes.get(ci)
+        x0, t, x1, b = P["box"]
+        objs = objects_from_cells(cells, (x0, t, x1, b))
+        if objs is None:
+            return None
+        side = max(x1 - x0, b - t) + 2 * PAD
+        dpi = max(36, min(300, int(72 * MAX_SIDE / side)))
+        r = render(docs.pdfium, rec["page"] - 1, (x0, t, x1, b), dpi=dpi, pad=PAD)
+    finally:
+        docs.close()
+    from PIL import Image
+    name = f"sil_{k:05d}"
+    Image.fromarray(r.img).save(Path(out) / f"{name}.png")
+    return dict(name=name, labels=to_sample(r.img, objs, r.x0, r.top, r.scale), group=rec["pdf"])
+
+
+def silver(src, out, which, workers):
+    import pickle
+    out = Path(out); out.mkdir(parents=True, exist_ok=True)
+    R = [r for r in pickle.load(open(src, "rb")) if r.get("docling")]
+    if which == "agree":
+        R = [r for r in R if max((r.get("s_ours") or [0, 0])[1], (r.get("s_tatr") or [0, 0])[1]) >= 0.95]
+    with ProcessPoolExecutor(workers) as ex:
+        res = [x for x in ex.map(_silver_one, [(r, str(out), k) for k, r in enumerate(R)], chunksize=2) if x]
+    json.dump(res, open(out / "labels.json", "w"))
+    print("silver samples", len(res), "of", len(R))
+
+
 def _synth_one(job):
     import synth
     out, k = job
@@ -155,7 +214,9 @@ def synthetic(out, n, workers):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=("fintabnet", "synth"))
+    ap.add_argument("what", choices=("fintabnet", "synth", "silver"))
+    ap.add_argument("--src", help="silver: agree.pkl from out/brgm_extra/agree.py")
+    ap.add_argument("--which", default="agree", choices=("agree", "all"))
     ap.add_argument("--out", required=True)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--n", type=int, default=4000)
@@ -163,5 +224,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     if a.what == "fintabnet":
         fintabnet(a.out, a.limit, a.workers)
+    elif a.what == "silver":
+        silver(a.src, a.out, a.which, a.workers)
     else:
         synthetic(a.out, a.n, a.workers)
