@@ -194,7 +194,8 @@ class TableFinder:
         from .ocr import read_views
         return read_views(doc, pno - 1, self.words, self.ocr_engine, self.dpi)
 
-    def find_on_loaded(self, doc: pdfium.PdfDocument, pno: int, pd: Optional[PageData] = None) -> list[Table]:
+    def find_on_loaded(self, doc: pdfium.PdfDocument, pno: int, pd: Optional[PageData] = None,
+                       _log: Optional[list] = None) -> list[Table]:
         """Tables on page `pno` (1-based) of an open document."""
         from .ocr import table_pages
         views = self.load_views(doc, pno) if pd is None else [pd]
@@ -212,12 +213,15 @@ class TableFinder:
                 from .fillin import fill_table_words
                 fill_table_words(src, box)
             ctx = None
+            n_log = len(_log) if _log is not None else 0
             if self.fallback:
-                ctx = (doc, pno - 1, "all") if self.fallback == "all" else (doc, pno - 1)
+                ctx = (doc, pno - 1, "all" if self.fallback == "all" else "unsure", _log)
             tbox, grid = read_table(src, box, fallback=ctx)
             how = "image" if _mostly_ocr(src, tbox) else "pdf"
             out.append(Table(pno, tuple(view_box_to_page(src, tbox)), score, how, grid,
                              90 * views[vi].turn))
+            if _log is not None and len(_log) > n_log:
+                _log[-1]["table"] = out[-1]
         return out
 
     def find(self, pdf: PdfSource, pages: Optional[Iterable[int]] = None) -> list[Table]:
@@ -228,10 +232,16 @@ class TableFinder:
         try:
             numbers: Sequence[int] = list(pages) if pages is not None else range(1, len(doc) + 1)
             out = []
+            log = [] if self.fallback else None
             for pno in numbers:
                 if not 1 <= pno <= len(doc):
                     raise IndexError(f"page {pno} out of range 1..{len(doc)}")
-                out += self.find_on_loaded(doc, pno)
+                out += self.find_on_loaded(doc, pno, _log=log)
+            if log:   # tables that share a layout in this document are read alike
+                from .tatr_select import share
+                for r in share(log):
+                    if "table" in r:
+                        r["table"].cells = r["tatr"] if r["use"] else r["ours"]
             return out
         finally:
             if own:

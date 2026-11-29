@@ -115,6 +115,49 @@ def gate(cheap, ocr: bool = False) -> bool:
     return bool(m) and float(m["ocr" if ocr else "pdf"][0].predict(np.array([cheap]), num_threads=1)[0]) > GATE_THR
 
 
+SHARE = 0.5   # weight of the same-layout group's mean in a table's own decision
+
+
+def score(feats, ocr: bool = False) -> float:
+    """The chooser's raw output (text layer: P(TATR grid is better); OCR: the expected gain)."""
+    m = models()
+    return float(m["ocr" if ocr else "pdf"][1].predict(np.array([feats]), num_threads=1)[0]) if m else -1.0
+
+
+def layout_key(grid):
+    """Tables of one document with the same key share a layout: same number of
+    columns and the same first-row text (letters only)."""
+    if not grid:
+        return None
+    first = re.sub(r"[^a-z]", "", " ".join(c[0] for c in grid[0]).lower())[:40]
+    if not first:
+        return None
+    return first, max(sum(c[1] for c in r) for r in grid)
+
+
+def share(records):
+    """Same-layout tables of one document read alike: each text-layer table
+    that had both readings decides on SHARE x its group's mean chooser output +
+    (1 - SHARE) x its own. `records`: dicts with ours, tatr, p, ocr, key; sets
+    "use" on each and returns the records whose decision changed."""
+    from collections import defaultdict
+    groups = defaultdict(list)
+    for r in records:
+        if not r["ocr"] and r["key"] is not None and r["tatr"]:
+            groups[r["key"]].append(r)
+    changed = []
+    for g in groups.values():
+        if len(g) < 2:
+            continue
+        mean = float(np.mean([r["p"] for r in g]))
+        for r in g:
+            use = SHARE * mean + (1 - SHARE) * r["p"] > CHOOSE_THR
+            if use != r["use"]:
+                r["use"] = use
+                changed.append(r)
+    return changed
+
+
 def choose(feats, ocr: bool = False) -> bool:
     m = models()
     thr = CHOOSE_OCR_THR if ocr else CHOOSE_THR

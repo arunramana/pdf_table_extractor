@@ -296,8 +296,8 @@ def read_table(pd: PageData, box, method: str = "blend", fallback=None):
     files or LightGBM are missing; "blend" and "net" fall back to "learned"
     if the net or onnxruntime is missing.
 
-    fallback=(doc, page index[, "all"]): when our own reading looks unsure (or
-    always, with "all"), also ask the
+    fallback=(doc, page index[, "all" or "unsure"[, log]]): when our own reading
+    looks unsure (or always, with "all"), also ask the
     Table Transformer (tatr.py) and use its rows and columns if a small model
     (tatr_select.py) expects them to be better. Needs the TATR model file;
     without it, or with method other than "blend", nothing changes.
@@ -330,13 +330,63 @@ def read_table(pd: PageData, box, method: str = "blend", fallback=None):
     return (x0, t, x1, b), grid
 
 
-def finish(pd, box, P, seps, rows, stack_split=None):
+HEADER_JOIN = {"0": False, "join": "join", "both": True}.get(os.environ.get("TABLEFIND_HEADER_JOIN", "caption"), "caption")
+CAPTION_ROW = os.environ.get("TABLEFIND_CAPTION_ROW", "1") != "0"
+_YEAR = re.compile(r"^(19|20)\d\d$")
+
+
+def _row_cells(cells, row):
+    d = {}
+    for k in row:
+        for c, t in cells[k].items():
+            d[c] = (d.get(c, "") + " " + t).strip()
+    return d
+
+
+def _join_header(lines, sigs, seps, rows, caption=True, join=True):
+    """The rows above the first row of data form the header. There, a row
+    whose cells all sit under filled cells of the row above, and hold no
+    numbers, is the second line of those labels ("Habitat de" over "fortune"):
+    join it to the row above. A group label over several columns keeps its own
+    row (the labels under it fill columns it leaves empty). With `caption`, a
+    first row that is one long text over most of the table is dropped as a
+    caption. Returns rows (lists of line indexes)."""
+    if len(rows) < 3 or not seps:
+        return rows
+    cells = _line_cells(lines, sigs, seps)
+    rc = [_row_cells(cells, r) for r in rows]
+    num = lambda t: bool(_NUM.match(t)) and not _YEAR.match(t.strip())
+    first_data = next((i for i, d in enumerate(rc) if any(c > 0 and num(t) for c, t in d.items())), None)
+    if first_data is None or first_data > 5:
+        return rows
+    out = [rows[0]]
+    for i in range(1, first_data if join else 1):
+        up, me = _row_cells(cells, out[-1]), rc[i]
+        if me and set(me) <= {c for c, t in up.items() if t} and not any(num(t) for t in me.values()):
+            out[-1] = out[-1] + rows[i]
+        else:
+            out.append(rows[i])
+    out += rows[first_data if join else 1:]
+    if caption and len(out) >= 3:
+        d = _row_cells(cells, out[0])
+        filled = [t for t in d.values() if t]
+        if len(filled) == 1 and len(filled[0]) > 30 and not any(num(t) for t in filled)                 and len(_row_cells(cells, out[1])) >= 2:
+            # one line over the table: a caption (the table's own text never runs that long alone
+            # above labels for every column); drop its lines
+            out = out[1:]
+    return out
+
+
+def finish(pd, box, P, seps, rows, stack_split=None, header_join=None):
     """Grid of (text, colspan, rowspan) rows from column separators and rows of
-    line indexes: stacked values split, header rows split (if on), cells
-    placed, ruled row spans applied."""
+    line indexes: stacked values split, wrapped header lines joined, header
+    rows split (if on), cells placed, ruled row spans applied."""
     lines, sigs, lh = P["lines"], P["sigs"], P["lh"]
     if STACK_SPLIT if stack_split is None else stack_split:
         rows = _split_stacked(lines, sigs, seps, rows)
+    hj = HEADER_JOIN if header_join is None else header_join
+    if hj:
+        rows = _join_header(lines, sigs, seps, rows, caption=CAPTION_ROW and hj != "join", join=hj != "caption")
     stacked = set()
     if HEADER_SPLIT:
         rows, stacked = _split_header_rows(lines, sigs, seps, rows)
@@ -357,9 +407,13 @@ def _tatr_fallback(ctx, pd, box, P, probs, grid):
     if not (len(ctx) > 2 and ctx[2] == "all") and not S.gate(cheap, ocr):
         return grid
     other = tatr.read(ctx[0], ctx[1], pd, box, P)
-    if other and S.choose(S.pair_features(cheap, other, grid), ocr):
-        return other
-    return grid
+    if not other:
+        return grid
+    p = S.score(S.pair_features(cheap, other, grid), ocr)
+    use = p > (S.CHOOSE_OCR_THR if ocr else S.CHOOSE_THR)
+    if len(ctx) > 3 and ctx[3] is not None:   # the document's log, for same-layout sharing (tatr_select.share)
+        ctx[3].append(dict(ours=grid, tatr=other, p=p, ocr=ocr, key=S.layout_key(grid), use=use))
+    return other if use else grid
 
 
 def structure(pd: PageData, box, method: str = "blend") -> list[list[tuple[str, int, int]]]:
