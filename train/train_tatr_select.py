@@ -4,6 +4,7 @@ usage: ana_mix_choose.py MIX.pkl [save]"""
 import sys, pickle
 from collections import defaultdict
 sys.path[:0] = [r"C:/coding/pdf_table_extractor/out/tatr", r"C:/coding/pdf_table_extractor"]
+import os
 import numpy as np
 import lightgbm as lgb
 from ana_select import fam
@@ -35,7 +36,7 @@ ym = np.array([(c(t, MIX) if c(t, MIX) is not None else b) - b for t, b in zip(T
 X1 = np.array([cheap_features(t.get("probs"), t.get("nlines", 0), t["ours1"]) for t in T])
 X2 = np.array([pair_features(x, t.get("tatr"), t["ours1"]) for x, t in zip(X1, T)])
 groups = np.array([fam(t["group"]) for t in T])
-ug = sorted(set(groups)); rng = np.random.RandomState(0); rng.shuffle(ug)
+ug = sorted(set(groups)); rng = np.random.RandomState(int(os.environ.get("SEED", "0"))); rng.shuffle(ug)
 fold = {g: i % 5 for i, g in enumerate(ug)}
 f = np.array([fold[g] for g in groups])
 prm = dict(objective="regression", learning_rate=0.05, num_leaves=15, min_data_in_leaf=20,
@@ -47,7 +48,12 @@ ybest = yt if os.environ.get("TATR_ONLY") else np.maximum(yt, ym)
 for k in range(5):
     tr = (f != k) & lab
     g_oof[f == k] = lgb.train(prm, lgb.Dataset(X1[tr], ybest[tr]), 200).predict(X1[f == k])
-    t_oof[f == k] = lgb.train(prm, lgb.Dataset(X2[tr], yt[tr]), 200).predict(X2[f == k])
+    if os.environ.get("OBJ") == "bin":   # classify "TATR is better", weighted by how much
+        pb = dict(prm, objective="binary")
+        t_oof[f == k] = lgb.train(pb, lgb.Dataset(X2[tr], (yt[tr] > 0).astype(float), weight=np.abs(yt[tr]) + 1e-3),
+                                  200).predict(X2[f == k]) - 0.5
+    else:
+        t_oof[f == k] = lgb.train(prm, lgb.Dataset(X2[tr], yt[tr]), 200).predict(X2[f == k])
     m_oof[f == k] = lgb.train(prm, lgb.Dataset(X2[tr], ym[tr]), 200).predict(X2[f == k])
 
 
@@ -87,17 +93,20 @@ for dev in (False, True):
 if len(sys.argv) > 2 and sys.argv[2] == "save":
     out = r"C:/coding/pdf_table_extractor/tablefind"
     lgb.train(prm, lgb.Dataset(X1[lab], ybest[lab]), 200).save_model(out + "/tatr_gate_lgbm.txt")
-    lgb.train(prm, lgb.Dataset(X2[lab], yt[lab]), 200).save_model(out + "/tatr_choose_lgbm.txt")
+    pb = dict(prm, objective="binary")
+    lgb.train(pb, lgb.Dataset(X2[lab], (yt[lab] > 0).astype(float), weight=np.abs(yt[lab]) + 1e-3),
+              200).save_model(out + "/tatr_choose_lgbm.txt")
     lgb.train(prm, lgb.Dataset(X2[lab], ym[lab]), 200).save_model(out + "/tatr_mix_lgbm.txt")
     print("saved gate, chooser (TATR grid) and chooser (mixed grid)")
 
 if len(sys.argv) > 2 and sys.argv[2] == "save":
     import json, os
-    FD = r"C:/coding/pdf_table_extractor/out/tatr/folds2"
+    FD = r"C:/coding/pdf_table_extractor/out/tatr/" + os.environ.get("FOLDS_OUT", "folds3")
     os.makedirs(FD, exist_ok=True)
     for k in range(5):
         tr = (f != k) & lab
         lgb.train(prm, lgb.Dataset(X1[tr], ybest[tr]), 200).save_model(f"{FD}/gate_{k}.txt")
-        lgb.train(prm, lgb.Dataset(X2[tr], yt[tr]), 200).save_model(f"{FD}/choose_{k}.txt")
+        lgb.train(dict(prm, objective="binary"), lgb.Dataset(X2[tr], (yt[tr] > 0).astype(float), weight=np.abs(yt[tr]) + 1e-3),
+                  200).save_model(f"{FD}/choose_{k}.txt")
     json.dump(fold, open(f"{FD}/folds.json", "w"))
     print("saved fold models", FD)

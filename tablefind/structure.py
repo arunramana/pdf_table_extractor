@@ -352,10 +352,12 @@ def _tatr_fallback(ctx, pd, box, P, probs, grid):
     if not tatr.available() or S.models() is None:
         return grid
     cheap = S.cheap_features(probs, len(P["lines"]), grid)
-    if not (len(ctx) > 2 and ctx[2] == "all") and not S.gate(cheap):
+    ws = [w for ln in P["lines"] for w in ln]
+    ocr = sum(w.ocr for w in ws) * 2 > len(ws)
+    if not (len(ctx) > 2 and ctx[2] == "all") and not S.gate(cheap, ocr):
         return grid
     other = tatr.read(ctx[0], ctx[1], pd, box, P)
-    if other and S.choose(S.pair_features(cheap, other, grid)):
+    if other and S.choose(S.pair_features(cheap, other, grid), ocr):
         return other
     return grid
 

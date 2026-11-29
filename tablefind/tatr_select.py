@@ -5,8 +5,9 @@ Two small LightGBM models (train/train_tatr_select.py):
     and the grid's shape), predicts how much the Table Transformer would gain.
     Only when it says it might do we run the slow model at all.
   * chooser: adds the Table Transformer's grid and how well the two readings
-    agree, and predicts the gain again; its grid is used when that is > 0.
-Both predict the gain in GriTS-Con on answer-key tables.
+    agree, and gives the probability that its grid scores better (a classifier,
+    each table weighted by how much the choice matters); used when > 0.5.
+The gate predicts the gain in GriTS-Con on answer-key tables.
 """
 
 from __future__ import annotations
@@ -20,7 +21,13 @@ import numpy as np
 GATE_MODEL = Path(__file__).with_name("tatr_gate_lgbm.txt")
 CHOOSE_MODEL = Path(__file__).with_name("tatr_choose_lgbm.txt")
 GATE_THR = 0.0
-CHOOSE_THR = 0.0
+CHOOSE_THR = 0.5   # the chooser is a classifier: P(TATR grid scores better)
+# Tables read with OCR keep the earlier pair (a regression on the gain, used when > 0):
+# the classifier picked the Table Transformer too often on poor scans
+# (results/better_chooser_2026-11-29.md).
+GATE_OCR_MODEL = Path(__file__).with_name("tatr_gate_ocr_lgbm.txt")
+CHOOSE_OCR_MODEL = Path(__file__).with_name("tatr_choose_ocr_lgbm.txt")
+CHOOSE_OCR_THR = 0.0
 NUM = re.compile(r"^[\s$€£(+\-–−]*[\d.,]+[)%]*$")
 _M = None
 
@@ -91,21 +98,24 @@ def pair_features(cheap, theirs, ours=None):
 
 
 def models():
+    """{"pdf": (gate, chooser), "ocr": (gate, chooser)}, or None if LightGBM or a file is missing."""
     global _M
     if _M is None:
         try:
             import lightgbm as lgb
-            _M = (lgb.Booster(model_file=str(GATE_MODEL)), lgb.Booster(model_file=str(CHOOSE_MODEL)))
+            B = lambda p: lgb.Booster(model_file=str(p))
+            _M = {"pdf": (B(GATE_MODEL), B(CHOOSE_MODEL)), "ocr": (B(GATE_OCR_MODEL), B(CHOOSE_OCR_MODEL))}
         except Exception:  # noqa: BLE001
             _M = False
     return _M or None
 
 
-def gate(cheap) -> bool:
+def gate(cheap, ocr: bool = False) -> bool:
     m = models()
-    return bool(m) and float(m[0].predict(np.array([cheap]), num_threads=1)[0]) > GATE_THR
+    return bool(m) and float(m["ocr" if ocr else "pdf"][0].predict(np.array([cheap]), num_threads=1)[0]) > GATE_THR
 
 
-def choose(feats) -> bool:
+def choose(feats, ocr: bool = False) -> bool:
     m = models()
-    return bool(m) and float(m[1].predict(np.array([feats]), num_threads=1)[0]) > CHOOSE_THR
+    thr = CHOOSE_OCR_THR if ocr else CHOOSE_THR
+    return bool(m) and float(m["ocr" if ocr else "pdf"][1].predict(np.array([feats]), num_threads=1)[0]) > thr

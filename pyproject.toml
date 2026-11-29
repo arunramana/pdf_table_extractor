@@ -43,4 +43,4 @@ tablefind = "tablefind.__main__:main"
 packages = ["tablefind"]
 
 [tool.setuptools.package-data]
-tablefind = ["table_net.onnx", "rescorer_lgbm.txt", "structure_cols_lgbm.txt", "structure_rows_lgbm.txt", "structure_net.onnx", "table_pixels.onnx", "rescorer_scan_lgbm.txt", "tatr_gate_lgbm.txt", "tatr_choose_lgbm.txt"]
+tablefind = ["table_net.onnx", "rescorer_lgbm.txt", "structure_cols_lgbm.txt", "structure_rows_lgbm.txt", "structure_net.onnx", "table_pixels.onnx", "rescorer_scan_lgbm.txt", "tatr_gate_lgbm.txt", "tatr_choose_lgbm.txt", "tatr_gate_ocr_lgbm.txt", "tatr_choose_ocr_lgbm.txt"]

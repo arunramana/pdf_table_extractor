@@ -1,7 +1,9 @@
-"""One-time export of microsoft/table-transformer-structure-recognition-v1.1-all to ONNX."""
+"""Export the Table Transformer to ONNX for tablefind/tatr.py.
+usage: export_tatr.py OUT.onnx [MODEL_DIR]   (default: microsoft/table-transformer-structure-recognition-v1.1-all;
+a fine-tuned checkpoint from train/finetune_tatr.py otherwise)"""
 import torch, sys
 from transformers import TableTransformerForObjectDetection
-m = TableTransformerForObjectDetection.from_pretrained("microsoft/table-transformer-structure-recognition-v1.1-all").eval()
+m = TableTransformerForObjectDetection.from_pretrained(sys.argv[2] if len(sys.argv) > 2 else "microsoft/table-transformer-structure-recognition-v1.1-all").eval()
 print(m.config.id2label)
 class W(torch.nn.Module):
     def __init__(s, m): super().__init__(); s.m = m
