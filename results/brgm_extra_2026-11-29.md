@@ -70,9 +70,13 @@ fine-tuned.
 * Running both transformers (2x the time on the tables where they run) is the best overall
   but by little.
 
-The fine-tuned model is **not** the default: it is trained on BRGM reports we may not
-redistribute and on Docling's output, so shipping its weights is your call. It works today
-with `TABLEFIND_TATR=out/ft/run3/tatr_ft.onnx` (116 MB, same speed).
+The fine-tuned model is **not** the default (Arun's decision, 29 Nov): the released v1.1
+model with the new chooser scores higher on BRGM and ICDAR, the datasets compared with
+Docling. The fine-tuned model is kept locally (`out/ft/run3`, and on the local branch
+`brgm-extra-finetuned`, which ships it as a 58 MB 16-bit model with choosers retrained for
+it: out of fold, fallback on all tables, BRGM 0.892, ICDAR 0.891, FinTabNet 0.917). It
+works with `TABLEFIND_TATR=out/ft/run3/tatr_ft.onnx`, but the choosers here are trained for
+the released model.
 
 ## Speed
 
