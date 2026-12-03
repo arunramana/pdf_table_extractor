@@ -16,8 +16,8 @@ Python lists, HTML or JSON. It reads the PDF's own words and drawn lines, so
 born-digital pages need no rendering at all, and it falls back to OCR for
 scanned pages.
 
-- **Accurate:** 0.89 on FinTabNet's financial tables (Docling: 0.80), 0.85 on ICDAR-2013 (Docling: 0.90), 0.82 on BRGM (Docling: 0.92).
-- **Fast:** about 70 ms a page on one CPU core for PDFs with a text layer, over 100 times faster than Docling on the same pages.
+- **Accurate:** with the optional Table Transformer fallback, 0.90 on FinTabNet's financial tables (Docling: 0.80), 0.90 on ICDAR-2013 (Docling: 0.90), 0.90 on BRGM (Docling: 0.92).
+- **Fast:** about 70 ms a page on one CPU core for PDFs with a text layer, over 100 times faster than Docling on the same pages; 0.67 s a page with the fallback on every table, still about 13 times faster.
 - **Light:** four small dependencies (numpy, onnxruntime, LightGBM, pypdfium2) and under 5 MB of models.
 - **Handles the awkward cases:** scans, pictures of tables, sideways and upside-down pages.
 - **MIT licensed,** so you can use it at work.
@@ -70,13 +70,15 @@ from [this November 2025 paper](https://arxiv.org/abs/2511.16134), with
 answer-key pages used for tuning left out. Docling was run on the same pages
 and scored with the same code:
 
-| Dataset | Tables | **tablefind** | Docling 2.154 | Docling in the paper |
-| --- | ---: | ---: | ---: | ---: |
-| Table-BRGM | 307 | 0.822 | **0.919** | 0.80 |
-| ICDAR-2013 | 141 | 0.852 | **0.895** | 0.90 |
-| FinTabNet | 746 | **0.890** | 0.796 | – |
+| Dataset | Tables | tablefind | tablefind + fallback on all tables | Docling 2.154 | Docling in the paper |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Table-BRGM | 307 | 0.857 | 0.900 | **0.919** | 0.80 |
+| ICDAR-2013 | 141 | 0.854 | **0.896** | 0.895 | 0.90 |
+| FinTabNet | 746 | 0.886 | **0.897** | 0.796 | – |
 
-Median time per page on one CPU thread: tablefind 0.07 s, Docling 8.6 s.
+Median time per page on one CPU thread: tablefind 0.07 s, with the fallback on all tables
+0.67 s, Docling 8.6 s. Fallback scores are out of fold (mean of 3 fold splits), since its
+small models were trained on benchmark tables.
 Method, all scores, speed, install size and how to rerun everything:
 [BENCHMARKS.md](BENCHMARKS.md). Write-ups of each change, including what was
 tried and dropped, are in [`results/`](results/).
@@ -91,6 +93,7 @@ tried and dropped, are in [`results/`](results/).
 | `words="scan"` | Ignore the text layer and read from pixels: a small net finds the tables first, and only those areas are OCR'd (about twice as fast as reading the whole page; `TABLEFIND_SCAN=page` reads the whole page). |
 | `pages=[1, 3]` | Only these pages. |
 | `ocr_engine="tesseract"` | Use an installed Tesseract instead of RapidOCR. |
+| `fallback=True` | Also run Microsoft's Table Transformer on tables whose rows and columns look unsure, and keep its grid when a small model expects it to be better (about 0.15 s a page). `fallback="all"` runs it on every table (about 0.7 s a page, most accurate). Needs the model file, see below. |
 
 Each table also has `t.box` (x0, top, x1, bottom in points), `t.score`,
 `t.source` (`"pdf"` or `"image"`) and `t.rotation` (0, 90, 180 or 270 when
@@ -106,6 +109,10 @@ pip install "tablefind[render] @ git+https://github.com/arunramana/pdf_table_ext
 ```
 
 Scanned pages take a few seconds each, almost all of it OCR.
+
+The Table Transformer for `fallback` (116 MB) is not in the package: make it once with
+`python train/export_tatr.py tatr_structure.onnx` (needs PyTorch and transformers), then put
+it at `~/.cache/tablefind/tatr_structure.onnx` or set `TABLEFIND_TATR` to its path.
 
 ## How it works
 

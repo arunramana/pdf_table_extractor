@@ -4,25 +4,30 @@ How well `tablefind` reads tables, how fast, and how that compares with Docling 
 lightweight tools. Every number below was measured on the code in this repository and can be
 rerun with the commands at the end.
 
-Measured 27-28 Nov 2026 on one Windows 11 laptop (Intel Core i7-13620H, 16 GB RAM, CPU only),
-`tablefind` at main 12a30d6, Docling 2.154.0 (docling-ibm-models 4.0.5) with CPU-only PyTorch.
+Measured 27-30 Nov 2026 on one Windows 11 laptop (Intel Core i7-13620H, 16 GB RAM, CPU only),
+`tablefind` at main f90a59a, Docling 2.154.0 (docling-ibm-models 4.0.5) with CPU-only PyTorch.
 
 ## Summary
 
-| | tablefind | Docling (today) | Docling (paper) |
-|---|---:|---:|---:|
-| Table-BRGM, content score | 0.822 | **0.919** | 0.80 |
-| ICDAR-2013, content score | 0.852 | **0.895** | 0.90 |
-| FinTabNet, content score | **0.890** | 0.796 | – |
-| Time per page, one CPU thread (median) | **0.07 s** | 8.6 s | – |
-| Time per page, Docling on 16 threads (median) | | 3.3 s | – |
-| Install size (fresh virtual environment) | **0.3 GB** | 1.5 GB + models | – |
+`tablefind` runs in three modes. The plain install reads every table with its own models; the
+optional Table Transformer fallback (see [Modes](#modes)) adds Microsoft's TATR v1.1 on CPU
+and keeps whichever grid a small model expects to score better.
 
-* **Accuracy:** current Docling is more accurate on BRGM (by 0.10) and ICDAR-2013 (by 0.04).
-  `tablefind` is more accurate on FinTabNet's financial tables (by 0.09).
-* **Speed:** on the same 100 pages, `tablefind` on one thread is about 120 times faster than
-  Docling on one thread, and about 47 times faster than Docling using all 16 threads.
-* **Size:** no PyTorch and no GPU. The models ship in the package (under 5 MB).
+| | tablefind, plain | tablefind, fallback on all tables | Docling (today) | Docling (paper) |
+|---|---:|---:|---:|---:|
+| Table-BRGM, content score | 0.857 | 0.900 | **0.919** | 0.80 |
+| ICDAR-2013, content score | 0.854 | **0.896** | 0.895 | 0.90 |
+| FinTabNet, content score | 0.886 | **0.897** | 0.796 | – |
+| Time per page, one CPU thread (median) | **0.07 s** | 0.67 s | 8.6 s | – |
+| Time per page, Docling on 16 threads (median) | | | 3.3 s | – |
+| Install size (fresh virtual environment) | **0.3 GB** | 0.3 GB + 116 MB model | 1.5 GB + models | – |
+
+* **Accuracy:** with the fallback on all tables, `tablefind` is level with Docling on
+  ICDAR-2013, 0.10 ahead on FinTabNet's financial tables, and 0.019 behind on BRGM.
+* **Speed:** on the same 100 pages, `tablefind` on one thread is about 13 times faster than
+  Docling on one thread with the fallback on all tables, and about 120 times faster without it.
+* **Size:** no PyTorch and no GPU at run time. The plain models ship in the package (under
+  5 MB); the Table Transformer is a separate 116 MB ONNX file.
 
 The paper's Docling column is what the benchmark paper reported (an older Docling). Docling has
 improved since: on the same pages and scoring code, today's Docling scores 0.12 higher on BRGM.
@@ -59,20 +64,54 @@ All tools read the PDF's text layer (no OCR). Docling runs with its table-struct
 (TableFormer) on and OCR off; its tables are exported with `export_to_html`, and the scorer
 drops their captions as the paper does.
 
+## Modes
+
+| Mode | How to turn it on | BRGM | ICDAR | FinTabNet | Median per page |
+|---|---|---:|---:|---:|---:|
+| Plain (default) | | 0.857 | 0.854 | 0.886 | 70 ms |
+| Fallback on unsure tables | `fallback=True`, `--fallback`, `TABLEFIND_FALLBACK=1` | 0.892 | 0.884 | 0.895 | 147 ms |
+| Fallback on all tables | `fallback="all"`, `--fallback all`, `TABLEFIND_FALLBACK=all` | **0.900** | **0.896** | **0.897** | 670 ms |
+| Docling 2.154 | | 0.919 | 0.895 | 0.796 | 8,555 ms |
+
+GriTS-Con, benchmark pages. The fallback needs the Table Transformer file: make it once with
+`train/export_tatr.py` (needs PyTorch and transformers) and put it at
+`~/.cache/tablefind/tatr_structure.onnx`, or point `TABLEFIND_TATR` at it.
+
+How the fallback decides, all LightGBM models shipped in the package (0.3 MB each):
+
+* a **gate** looks at how unsure our row and column models were and runs the transformer only
+  where it expects a gain (about half the tables);
+* a **chooser** compares our grid with the transformer's and keeps the one it expects to score
+  better. It is a classifier, each table weighted by how much the choice changes its score,
+  trained on the benchmark tables plus 237 tables from 29 public BRGM reports labelled by
+  Docling (none of these reports is in the benchmark);
+* tables with the same layout in one document (same column count and first row) share the
+  choice.
+
+**Scoring the fallback honestly.** The gate and chooser were trained on benchmark tables, so
+their numbers above are out of fold: 5 folds by document, with every file of one BRGM report
+in the same fold, and the **mean of 3 fold splits** (BRGM moves by up to 0.02 between splits
+because one report family is about half of it). The plain-mode numbers use the same out-of-fold
+table finder as before. Details: [results/transformer_fallback_2026-11-28.md](results/transformer_fallback_2026-11-28.md),
+[results/better_chooser_2026-11-29.md](results/better_chooser_2026-11-29.md),
+[results/same_layout_headers_2026-11-29.md](results/same_layout_headers_2026-11-29.md),
+[results/brgm_extra_2026-11-29.md](results/brgm_extra_2026-11-29.md).
+
 ## Accuracy
 
 GriTS-Con, benchmark pages:
 
-| Dataset | tablefind | Docling | PyMuPDF | Camelot (lattice) | pdfplumber |
-|---|---:|---:|---:|---:|---:|
-| Table-BRGM | 0.822 | **0.919** | 0.670 | 0.720 | 0.672 |
-| ICDAR-2013 | 0.852 | **0.895** | 0.542 | 0.626 | 0.497 |
-| FinTabNet | **0.890** | 0.796 | 0.559 | 0.016 | 0.013 |
+| Dataset | tablefind, plain | tablefind, fallback on all | Docling | PyMuPDF | Camelot (lattice) | pdfplumber |
+|---|---:|---:|---:|---:|---:|---:|
+| Table-BRGM | 0.857 | 0.900 | **0.919** | 0.670 | 0.720 | 0.672 |
+| ICDAR-2013 | 0.854 | **0.896** | 0.895 | 0.542 | 0.626 | 0.497 |
+| FinTabNet | 0.886 | **0.897** | 0.796 | 0.559 | 0.016 | 0.013 |
 
 Camelot's lattice mode and pdfplumber need ruled tables, so they find almost nothing on
 FinTabNet, whose tables have few or no lines.
 
-All four scores:
+All four scores, measured 28 Nov at main 12a30d6, before the stacked-value split, the caption
+row drop and the fallback (only GriTS-Con was rerun since):
 
 | Dataset | Tool | Raw | GriTS-Top | GriTS-Con | TEDS |
 |---|---|---:|---:|---:|---:|
@@ -107,9 +146,15 @@ one page (`TableFinder.find(pdf, [page])`; Docling's `convert(pdf, page_range=(p
 
 | | Median | Mean |
 |---|---:|---:|
-| tablefind, 1 thread | **71 ms** | **137 ms** |
+| tablefind, plain, 1 thread | **71 ms** | **137 ms** |
+| tablefind, fallback on unsure tables, 1 thread | 147 ms | |
+| tablefind, fallback on all tables, 1 thread | 670 ms | |
 | Docling, 1 thread | 8,555 ms | 11,804 ms |
 | Docling, 16 threads | 3,338 ms | 4,672 ms |
+
+The fallback rows were measured back to back with the plain mode on the same 100 pages, on
+the same laptop (29 Nov); its mean was not recorded in that run. The Table Transformer takes
+about 0.8 s per table it runs on.
 
 Because `tablefind` uses one core per page, processing many files in parallel scales with the
 number of cores.
@@ -137,18 +182,38 @@ then only those areas are read. Docling was not compared on scans (it was run wi
 | Benchmark pages rendered and scanned in simulation, clean / typical / poor | 0.830 / 0.817 / 0.721 | about 9 |
 | Real scans ([lschiemanowski/scannedtables](https://huggingface.co/datasets/lschiemanowski/scannedtables), 212 table crops) | 0.641 | about 9 |
 
+With the fallback on (tables read with OCR keep their own gate and chooser), real scans score
+0.670 and clean pictures of tables 0.792 ([results/better_chooser_2026-11-29.md](results/better_chooser_2026-11-29.md)).
+
 From [results/scan_detector_2026-11-27.md](results/scan_detector_2026-11-27.md) and
 [results/auto_scan_2026-11-27.md](results/auto_scan_2026-11-27.md) (8 pages at a time, one OCR
 thread each).
 
 ## What `tablefind` still gets wrong
 
+* BRGM: 0.019 behind Docling even with the fallback. The best of our grid and the
+  transformer's per table, chosen with hindsight, would score 0.912 / 0.913 / 0.918; what is
+  left is tables where the chooser picks wrong and tables where neither grid is right.
 * Multi-line and grouped headers: a label over several columns, with each column's own label
   under it, is often read as one row. Docling's lead in grid shape (GriTS-Top) points here.
 * Section rows ("Sex", "Race/Ethnicity") that ICDAR's answer keys span across the whole table;
   FinTabNet's answer keys do not, so this is partly a difference in annotation style.
 * Missed tables: 7 of 141 on ICDAR-2013, among them ruled tables placed one above the other
   with no caption between them (eu-015, us-034).
+
+## Tried and not kept
+
+* Mixing our grid and the transformer's row by row: never beat picking one whole grid per table.
+* A small language model correcting low-confidence OCR words: fixed words, but moved scores
+  by under 0.002 and is slow.
+* Fine-tuning the transformer on 6,000 synthetic French report tables: no gain on BRGM.
+* Fine-tuning it on Docling-labelled BRGM tables: FinTabNet up to 0.917, BRGM and ICDAR
+  slightly down; kept local.
+* 1,681 more Docling-labelled BRGM tables for the chooser: within fold noise of the 237.
+* Retraining the row and column models on those tables: BRGM −0.010 (they learn Docling's
+  conventions, not the benchmark's).
+* Preferring the tighter table box: +0.009 on ICDAR's test pages, −0.066 on its tuning pages.
+* Joining wrapped header lines: −0.013 on FinTabNet, whose answer keys keep them as two rows.
 
 Write-ups of each change, including what was tried and dropped, are in [`results/`](results/).
 
@@ -190,6 +255,12 @@ Speed (`--threads 16` for the all-threads row; run nothing else at the same time
 .venv-docling/Scripts/python bench/run_docling_structure.py data/manifest_struct.jsonl \
     --out results/docling_speed --exclude-groups data/dev_groups.json --limit 100 --threads 1
 ```
+
+The fallback modes: run the extract step with `TABLEFIND_FALLBACK=1` or `TABLEFIND_FALLBACK=all`
+for a working run. That uses the shipped gate and chooser, which were trained on these tables,
+so it scores higher than the out-of-fold numbers above. The out-of-fold numbers come from
+`train/tatr_eval_tables.py` (our grid and the transformer's on every final table) followed by
+`train/brgm_extra_chooser.py` (3 fold splits).
 
 On Linux or macOS, use `.venv-docling/bin/` instead of `.venv-docling/Scripts/`.
 The LightGBM fold models can move a score by about 0.005 between runs that differ only in their
