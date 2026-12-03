@@ -4,10 +4,17 @@ fixed set of pages, then compare two recordings exactly.
     python bench/snapshot.py record data/manifest_struct.jsonl results/snap_before.pkl --pages 200
     python bench/snapshot.py compare results/snap_before.pkl results/snap_after.pkl
 
-Recorded per page: the words and rules the reader found, the alignment
-candidates (box, score, features), the net's probability map and boxes, the
-hybrid candidates, and the rows-and-columns HTML of every hybrid candidate.
-Also the time each stage took (single process, so timings are comparable).
+Recorded per page: what ships, i.e. every view `read_views` makes (words,
+rules, turn) and every table `TableFinder.find` returns (box, score, source,
+rotation, cells); and the stages behind it on the plain text-layer page: the
+words and rules the reader found, the alignment candidates (box, score,
+features), the net's probability map and boxes, the hybrid candidates, and
+the rows-and-columns HTML of every hybrid candidate. Also the time each stage
+took (single process, so timings are comparable).
+
+--words picks how the shipped path reads the page (default pdf; auto, image
+and scan need the OCR extra), --fallback turns on the Table Transformer step.
+Record and compare with the same options.
 """
 
 from __future__ import annotations
@@ -38,14 +45,18 @@ def _pages(manifest: str, n: int, seed: int = 0):
 def record(args):
     import pypdfium2 as pdfium
     from methods import Docs, m_align, m_align_nn, m_nn
+    from tablefind import TableFinder
     from tablefind.loader import load_pdfium
     from tablefind.nn import rasterize
+    from tablefind.ocr import read_views
     from tablefind.structure import table_html
 
     pages = _pages(args.manifest, args.pages)
-    out, tm = [], {"load": 0.0, "align": 0.0, "nn": 0.0, "align_nn": 0.0, "struct": 0.0}
+    out, tm = [], {"load": 0.0, "align": 0.0, "nn": 0.0, "align_nn": 0.0, "struct": 0.0,
+                   "views": 0.0, "api": 0.0}
+    finder = TableFinder(words=args.words, fallback={"unsure": True, "all": "all"}.get(args.fallback, False))
     # warm up (model load, imports) so it is not billed to the first page
-    d = Docs(pages[0][0]); m_nn(d, pages[0][1] - 1, {}); d.close()
+    d = Docs(pages[0][0]); m_nn(d, pages[0][1] - 1, {}); finder.find(d.pdfium, [pages[0][1]]); d.close()
     for pdf, p in pages:
         docs = Docs(pdf)
         try:
@@ -67,6 +78,16 @@ def record(args):
             t = time.perf_counter()
             rec["html"] = [table_html(pd, b) for b, _ in rec["align_nn"]]
             tm["struct"] += time.perf_counter() - t
+            t = time.perf_counter()
+            views = read_views(docs.pdfium, p - 1, args.words)
+            tm["views"] += time.perf_counter() - t
+            rec["views"] = [(v.width, v.height, v.rotation, v.turn,
+                             [(w.x0, w.top, w.x1, w.bottom, w.text) for w in v.words],
+                             list(v.hsegs), list(v.vsegs)) for v in views]
+            t = time.perf_counter()
+            rec["tables"] = [(x.box, x.score, x.source, x.rotation, x.cells)
+                             for x in finder.find(docs.pdfium, [p])]
+            tm["api"] += time.perf_counter() - t
         finally:
             docs.close()
         out.append(rec)
@@ -125,6 +146,9 @@ def main():
     r.add_argument("manifest")
     r.add_argument("out")
     r.add_argument("--pages", type=int, default=200)
+    r.add_argument("--words", default="pdf", choices=("pdf", "auto", "image", "scan"),
+                   help="how the shipped path reads each page (default pdf)")
+    r.add_argument("--fallback", choices=("unsure", "all"), help="also run the Table Transformer step")
     c = sub.add_parser("compare")
     c.add_argument("before")
     c.add_argument("after")

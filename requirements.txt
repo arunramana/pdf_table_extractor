@@ -1,6 +1,6 @@
-# Runtime: what `import tablefind` needs. Pinned to the versions the
-# benchmark in results/ was run with (Windows 11, Python 3.12).
-# Looser ranges for library users are in pyproject.toml.
+# The exact versions the benchmark in results/ was run with (Windows 11,
+# Python 3.12), for reproducing it: the runtime plus the optional Pillow and
+# RapidOCR. Library users: pip install tablefind (looser ranges, pyproject.toml).
 numpy==1.26.4; python_version < "3.13"
 numpy==2.5.5; python_version >= "3.13"   # 1.26 has no 3.13 wheels; same results to 1e-6
 onnxruntime==1.25.1

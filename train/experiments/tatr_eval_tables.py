@@ -7,7 +7,7 @@ scores against the answer key."""
 import sys, os, pickle, json, time
 from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor
-ROOT = Path(r"C:/coding/pdf_table_extractor")
+ROOT = Path(__file__).resolve().parents[2]   # the repository
 sys.path[:0] = [str(ROOT / "bench"), str(ROOT)]
 import numpy as np
 from scipy.optimize import linear_sum_assignment

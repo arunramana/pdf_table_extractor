@@ -5,7 +5,7 @@ usage: agree.py OUT.pkl"""
 import sys, os, glob, pickle, time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-ROOT = Path(r"C:/coding/pdf_table_extractor")
+ROOT = Path(__file__).resolve().parents[2]   # the repository
 sys.path[:0] = [str(ROOT / "bench"), str(ROOT)]
 
 

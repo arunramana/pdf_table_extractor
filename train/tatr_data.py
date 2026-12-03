@@ -215,7 +215,7 @@ def synthetic(out, n, workers):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("what", choices=("fintabnet", "synth", "silver"))
-    ap.add_argument("--src", help="silver: agree.pkl from out/brgm_extra/agree.py")
+    ap.add_argument("--src", help="silver: agree.pkl from train/experiments/brgm_extra_agree.py")
     ap.add_argument("--which", default="agree", choices=("agree", "all"))
     ap.add_argument("--out", required=True)
     ap.add_argument("--limit", type=int, default=0)

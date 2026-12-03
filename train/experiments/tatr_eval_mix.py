@@ -4,8 +4,8 @@ usage: eval_mix.py RUN_DIR REF_DIR OUT.pkl"""
 import sys, os, pickle, json, time
 from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor
-ROOT = Path(r"C:/coding/pdf_table_extractor")
-sys.path[:0] = [str(ROOT / "bench"), str(ROOT), str(ROOT / "out/tatr")]
+ROOT = Path(__file__).resolve().parents[2]   # the repository
+sys.path[:0] = [str(ROOT / "bench"), str(ROOT)]
 import numpy as np
 from tablefind import tatr, structure_learned as L  # noqa: E402
 
