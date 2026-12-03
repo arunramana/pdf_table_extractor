@@ -23,13 +23,13 @@ import pypdfium2 as pdfium
 from .loader import PageData
 from .nn import TableNet
 from .orient import view_box_to_page
-from .pipeline import select, view_candidates, wrong_way
+from .pipeline import select, view_candidates
 from .structure import read_table, to_html
 
 RESCORER_PATH = Path(__file__).with_name("rescorer_lgbm.txt")
 # scan mode with the pixel detector: candidates carry DET_FEATURES too
 SCAN_RESCORER_PATH = Path(__file__).with_name("rescorer_scan_lgbm.txt")
-METHODS = ("hybrid", "nn")
+METHODS = ("hybrid",)
 
 PdfSource = Union[str, "os.PathLike[str]", bytes, pdfium.PdfDocument]
 
@@ -78,9 +78,8 @@ class Table:
 class TableFinder:
     """Loads the models once; call `find` for each document or page.
 
-    method="hybrid" (default) pools alignment and neural-net candidates and
-    picks among them with the shipped LightGBM rescorer. method="nn" uses the
-    net's boxes alone and does not need LightGBM.
+    method="hybrid" (the only method) pools alignment and neural-net
+    candidates and picks among them with the shipped LightGBM rescorer.
 
     words says where the words come from (OCR needs `pip install tablefind[ocr]`):
       "auto" (default)  the PDF's text layer; a picture with no text in it
@@ -103,15 +102,11 @@ class TableFinder:
                         better. Slower (about 0.8 s for each table it runs
                         on) and needs the model file; default off
                         (TABLEFIND_FALLBACK=1 turns it on).
-      fill_words        True: on scanned pages, let a small language model
-                        (fillin.py) correct OCR words read with low confidence
-                        (numbers: format only, never digits). Needs the model
-                        file; default off (TABLEFIND_FILL=1 turns it on).
     """
 
     def __init__(self, method: str = "hybrid", min_score: float = 0.5, threads: int = 1,
                  words: str = "auto", ocr_engine: str = "rapidocr", dpi: int = 200,
-                 fallback: Union[bool, str, None] = None, fill_words: Optional[bool] = None):
+                 fallback: Union[bool, str, None] = None):
         from .ocr import ENGINES, WORDS
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS}, not {method!r}")
@@ -128,7 +123,6 @@ class TableFinder:
         self.min_score = min_score
         env = os.environ.get("TABLEFIND_FALLBACK", "0")
         self.fallback = ({"1": True, "all": "all"}.get(env, False)) if fallback is None else fallback
-        self.fill_words = os.environ.get("TABLEFIND_FILL", "0") == "1" if fill_words is None else fill_words
         self.net = TableNet(threads=threads)
         self._rescorer = None
         self._scan_rescorer = None
@@ -149,24 +143,14 @@ class TableFinder:
         """Final tables over the views of one page (`ocr.read_views`), as
         (view index, box in that view, score), best first. Candidates of
         every view are pooled and compared on the page."""
-        preds, where = [], []
-        if self.method == "nn":
-            bad = wrong_way(views)
-            for vi, pd in enumerate(views):
-                for b, s in self.net.boxes(pd)[0]:
-                    pb = view_box_to_page(pd, b)
-                    if not bad(vi, pb):
-                        preds.append((pb, s))
-                        where.append((vi, b))
-        else:
-            cands = view_candidates(views, self.net)
-            if not cands:
-                return []
-            import numpy as np
-            X = np.array([c[4] for c in cands])
-            prob = self._rescore(X)
-            preds = [(c[2], float(p)) for c, p in zip(cands, prob)]
-            where = [(c[0], c[1]) for c in cands]
+        cands = view_candidates(views, self.net)
+        if not cands:
+            return []
+        import numpy as np
+        X = np.array([c[4] for c in cands])
+        prob = self._rescore(X)
+        preds = [(c[2], float(p)) for c, p in zip(cands, prob)]
+        where = [(c[0], c[1]) for c in cands]
         keep = select(preds, self.min_score)
         out = [(where[k][0], where[k][1], preds[k][1]) for k in keep]
         return sorted(out, key=lambda x: -x[2])
@@ -209,9 +193,6 @@ class TableFinder:
                     srcs[i] = src
         out = []
         for (vi, box, score), src in zip(found, srcs):
-            if self.fill_words and _mostly_ocr(src, box):
-                from .fillin import fill_table_words
-                fill_table_words(src, box)
             ctx = None
             n_log = len(_log) if _log is not None else 0
             if self.fallback:
@@ -267,14 +248,14 @@ _DEFAULT: dict[tuple, TableFinder] = {}
 
 def find_tables(pdf: PdfSource, pages: Optional[Iterable[int]] = None,
                 method: str = "hybrid", min_score: float = 0.5, words: str = "auto",
-                fallback: Union[bool, str, None] = None, fill_words: Optional[bool] = None) -> list[Table]:
+                fallback: Union[bool, str, None] = None) -> list[Table]:
     """Find every table in a PDF and read its rows and columns.
 
-    `words` is where the words come from; `fallback` and `fill_words` turn on
-    the optional Table Transformer and language-model steps; see `TableFinder`.
+    `words` is where the words come from; `fallback` turns on the optional
+    Table Transformer step; see `TableFinder`.
     The models are loaded on first use and kept for later calls.
     """
-    key = (method, min_score, words, fallback, fill_words)
+    key = (method, min_score, words, fallback)
     if key not in _DEFAULT:
-        _DEFAULT[key] = TableFinder(method, min_score, words=words, fallback=fallback, fill_words=fill_words)
+        _DEFAULT[key] = TableFinder(method, min_score, words=words, fallback=fallback)
     return _DEFAULT[key].find(pdf, pages)

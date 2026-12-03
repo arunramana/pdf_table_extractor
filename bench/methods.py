@@ -55,10 +55,39 @@ class Docs:
                 pass
 
 
+def load_pdfplumber(page):
+    """Our page reader on a pdfplumber Page (MediaBox frame), for the
+    reader comparison. The library itself reads with pdfium only."""
+    from tablefind.loader import MIN_SEG, PageData, Word
+    pd = PageData(float(page.width), float(page.height),
+                  rotation=int(page.rotation or 0))
+    for w in page.extract_words(keep_blank_chars=False, use_text_flow=False):
+        pd.words.append(Word(w["x0"], w["top"], w["x1"], w["bottom"], w["text"]))
+    for e in page.edges:
+        b = (e["x0"], e["top"], e["x1"], e["bottom"])
+        if e.get("orientation") == "h" and b[2] - b[0] > MIN_SEG:
+            pd.hsegs.append(b)
+        elif e.get("orientation") == "v" and b[3] - b[1] > MIN_SEG:
+            pd.vsegs.append(b)
+    pd.n_chars = len(page.chars)
+    pd.n_images = len(page.images)
+    return pd
+
+
+def crop_shift(pdf, index):  # (dx, dy) MediaBox-top-left -> CropBox-top-left
+    from tablefind.loader import visible_box
+    page = pdf[index]
+    try:
+        mx0, my0, mx1, my1 = page.get_mediabox()
+        cx0, cy0, cx1, cy1 = visible_box(page)
+    finally:
+        page.close()
+    return (mx0 - cx0, cy1 - my1)
+
+
 def _shift(docs: "Docs", i: int, preds):
     """pdfplumber-based outputs are MediaBox-relative; move them into the
     CropBox frame every other method and the ground truth use."""
-    from tablefind.loader import crop_shift
     dx, dy = crop_shift(docs.pdfium, i)
     if dx == 0 and dy == 0:
         return preds
@@ -71,7 +100,7 @@ def _shift(docs: "Docs", i: int, preds):
 
 # ----------------------------------------------------------------- ours
 def _align(docs: Docs, i: int, extra: dict, reader: str, name: str):
-    from tablefind.loader import load_pdfium, load_pdfplumber
+    from tablefind.loader import load_pdfium
     from tablefind.align import guess, feature_row
     t0 = time.perf_counter()
     pd = (load_pdfium(docs.pdfium, i) if reader == "pdfium"

@@ -25,7 +25,6 @@ classifiers = [
 [project.optional-dependencies]
 render = ["pillow>=9"]
 ocr = ["rapidocr>=3.4"]   # scanned pages and words read from the image (PP-OCR on onnxruntime)
-fill = ["tokenizers>=0.15"]   # fill_words=True: the language model's tokenizer (model files: see fillin.py)
 bench = [
     "pdfplumber>=0.11",
     "pymupdf>=1.24",

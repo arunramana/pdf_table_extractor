@@ -1,33 +1,14 @@
 """Rows and columns: turn a found table box into a grid of cells (HTML).
 
-By default the column gaps and row breaks are chosen by two learned models
-voting together: a small net trained on PubTables-1M (structure_net.py) and
-two LightGBM models trained on FinTabNet (structure_learned.py). The rules
-below are the fallback (method="rules").
+The column gaps and row breaks are chosen by two learned models voting
+together: a small net trained on PubTables-1M (structure_net.py) and two
+LightGBM models trained on FinTabNet (structure_learned.py). This module
+turns their choice into cells: stacked values are split, wrapped header lines
+joined, each line is split into cells at wide gaps (same splitter as
+align.py), a cell covering several column bands becomes a colspan, and in a
+ruled table a cell the row rule does not close becomes a rowspan.
 
 Works from the PDF's own words and drawn lines, like the rest of tablefind.
-
-Columns
-  * If the table has vertical rules running most of its height, they are the
-    column borders.
-  * Otherwise columns come from the whitespace "rhythm": across the table's
-    multi-cell lines, mark which x positions are covered by a cell. Vertical
-    bands that (almost) no line covers are the gutters between columns. A
-    spanning header ("Year ended December 31") covers a gutter in one line
-    only, so it does not hide that gutter.
-Rows
-  * If the table has horizontal rules between most rows, the lines between two
-    rules form one row, so wrapped cell text stays in one cell.
-  * Otherwise every text line is a row, except that
-    - a label which wraps onto the next line (only the first column filled, no
-      closing ":") is joined to the line below it, and
-    - a line that only carries on the text above (empty first column, no
-      numbers, only columns the row above uses) is joined to that row.
-  * Rows never cross a horizontal rule; a few lines of plain text above the
-    first rule (a header that wraps) are one row.
-Cells
-  * Each line is split into cells at wide gaps (same splitter as align.py);
-    a cell covering several column bands becomes a colspan.
 """
 
 from __future__ import annotations
@@ -76,225 +57,17 @@ def _rules_in(pd: PageData, box, lh):
     return vs, hs
 
 
-def _merge_close(xs, tol):
-    out = []
-    for x in sorted(xs):
-        if out and x - out[-1] <= tol:
-            out[-1] = (out[-1] + x) / 2
-        else:
-            out.append(x)
-    return out
-
-
-def _column_separators(sigs, box, lh, vrules):
-    x0, _, x1, _ = box
-    inner_v = [v for v in vrules if x0 + lh < v < x1 - lh]
-    if len(inner_v) >= 1:
-        return _merge_close(inner_v, lh / 2), "rules"
-    multi = [cells for cells in sigs if len(cells) >= 2]
-    if not multi:
-        return [], "none"
-    step = 0.5
-    n = int((x1 - x0) / step) + 2
-    cover = [0] * n
-    for cells in multi:
-        for c in cells:
-            a = max(0, int((c.x0 - x0) / step))
-            z = min(n, int((c.x1 - x0) / step) + 1)
-            for i in range(a, z):
-                cover[i] += 1
-    # spanning headers and stray notes may cross a gutter in a line or two
-    allowed = max(1 if len(multi) >= 4 else 0, int(0.1 * len(multi)))
-    seps = []
-    i = 0
-    min_w = max(2.0, 0.4 * lh) / step
-    while i < n:
-        if cover[i] <= allowed:
-            j = i
-            while j < n and cover[j] <= allowed:
-                j += 1
-            # ignore the empty margin before the first / after the last cell
-            if i > 0 and j < n and (j - i) >= min_w:
-                seps.append(x0 + (i + j) / 2 * step)
-            i = j
-        else:
-            i += 1
-    return seps, "whitespace"
-
-
-def _is_continuation(cells, prev_cells, first_sep, gap, lh):
-    """A line that only carries on the text of the row above: nothing in the
-    first column, no numbers, and only columns the row above already uses."""
-    if not cells or gap > 0.6 * lh:
-        return False
-    if cells[0].x0 < first_sep or any(c.numeric for c in cells):
-        return False
-    used = [(c.x0, c.x1) for c in prev_cells]
-    return all(any(min(c.x1, b) - max(c.x0, a) > 0 for a, b in used) for c in cells)
-
-
-def _text_rows(idx, sigs, tops, bots, lh, ncols, seps, lines):
-    rows = []
-    first_sep = seps[0] if seps else 1e9
-    k = 0
-    while k < len(idx):
-        cur = [idx[k]]
-        i = idx[k]
-        # join a wrapped first-column label onto the next line
-        if k + 1 < len(idx):
-            j = idx[k + 1]
-            cells = sigs[i]
-            only_first = all(c.x1 <= first_sep + 2 for c in cells)
-            text = " ".join(w.text for w in lines[i]).strip()
-            nxt_first = sigs[j] and sigs[j][0].x0 >= min(c.x0 for c in cells) - 1
-            close = tops[j] - bots[i] < 0.5 * lh
-            if only_first and ncols > 1 and not text.endswith(":") and nxt_first and close \
-                    and len(sigs[j]) >= 2:
-                k += 1
-                cur.append(j)
-        # then any lines that only continue its text
-        while k + 1 < len(idx) and _is_continuation(
-                sigs[idx[k + 1]], [c for q in cur for c in sigs[q]], first_sep,
-                tops[idx[k + 1]] - bots[idx[k]], lh):
-            k += 1
-            cur.append(idx[k])
-        rows.append(cur)
-        k += 1
-    return rows
-
-
-def _rows(lines, sigs, hrules, lh, ncols, seps):
-    """List of rows, each a list of line indexes."""
-    if not lines:
-        return []
-    tops = [min(w.top for w in ln) for ln in lines]
-    bots = [max(w.bottom for w in ln) for ln in lines]
-    inner_h = _merge_close([h for h in hrules if tops[0] + 0.3 * lh < h < bots[-1] - 0.3 * lh], lh / 2)
-    bands = [list(range(len(lines)))]
-    if inner_h:
-        bounds = [-1e9] + inner_h + [1e9]
-        bands = [[k for k in range(len(lines)) if lo <= (tops[k] + bots[k]) / 2 < hi]
-                 for lo, hi in zip(bounds, bounds[1:])]
-        bands = [b for b in bands if b]
-    # ruled rows: rules between most rows, so the lines between two rules are one row
-    ruled = len(inner_h) >= 2 and len(bands) >= 0.25 * len(lines)
-    full_grid = len(inner_h) >= max(2, 0.5 * (len(lines) - 1))
-
-    def stacked_numbers(b):
-        # numbers stacked in two or more columns of a band: those lines are
-        # separate rows that happen to share a ruled band
-        from collections import Counter
-        cnt = Counter(col_of_x(c.xc) for k in b for c in sigs[k] if c.numeric)
-        return sum(1 for v in cnt.values() if v >= 2) >= 2
-
-    def col_of_x(x):
-        return sum(1 for s in seps if x > s)
-
-    rows = []
-    for bi, b in enumerate(bands):
-        header_band = (bi == 0 and len(bands) > 1 and 2 <= len(b) <= 6
-                       and not any(c.numeric for k in b for c in sigs[k]))
-        if header_band or full_grid or (ruled and len(b) <= 6 and not stacked_numbers(b)):
-            rows.append(b)
-        else:
-            rows += _text_rows(b, sigs, tops, bots, lh, ncols, seps, lines)
-    return rows
-
-
-# off by default: +0.003 on ICDAR, but -0.003 on the BRGM dev pages
-HEADER_SPLIT = os.environ.get("TABLEFIND_HEADER_SPLIT", "0") == "1"
-HEADER_ROWS = 1   # only the first row of a table is looked at
-HEADER_CENTRE = 0.15  # a group label sits centred over its columns (share of their width)
-
-
-def _split_header_rows(lines, sigs, seps, rows):
-    """A header row read as one, but holding a label over a group of columns
-    with that group's own labels under it ("Rodent seen" over "no.", "(%)"):
-    split the row under the group label. Returns the rows and, for each split,
-    (upper row index, columns the group labels span) for `_stack_spans`."""
-    def col_of(x):
-        return sum(1 for q in seps if x > q)
-
-    out, stacked = [], set()
-    for ri, row in enumerate(rows):
-        if ri >= HEADER_ROWS or len(row) < 2 or not seps:
-            out.append(row)
-            continue
-        cut = None
-        for j in range(1, len(row)):
-            spans = []
-            for k in row[:j]:
-                for c in sigs[k]:
-                    a, z = col_of(c.x0 + 0.5), col_of(c.x1 - 0.5)
-                    if z > a:
-                        left = seps[a - 1] if a > 0 else min(q.x0 for kk in row for q in lines[kk])
-                        right = seps[z] if z < len(seps) else max(q.x1 for kk in row for q in lines[kk])
-                        if abs((c.x0 + c.x1) / 2 - (left + right) / 2) <= HEADER_CENTRE * (right - left):
-                            spans.append((a, z))
-            if not spans:
-                continue
-            ok = False
-            for a, z in spans:
-                starts = {col_of(c.x0 + 0.5) for k in row[j:] for c in sigs[k]
-                          if a <= col_of(c.x0 + 0.5) and col_of(c.x1 - 0.5) <= z}
-                if len(starts) >= 2:
-                    ok = True
-            if ok:
-                cut = (j, frozenset(c for a, z in spans for c in range(a, z + 1)))
-                break
-        if cut is None:
-            out.append(row)
-            continue
-        j, under = cut
-        stacked.add((len(out), under))
-        out += [row[:j], row[j:]]
-    return out, {r: u for r, u in stacked}
-
-
-def _stack_spans(grid, stacked):
-    """After `_split_header_rows`: in the columns no group label spans, the
-    upper and lower parts are one cell (a label that runs over both rows),
-    joined into the upper cell with rowspan 2."""
-    grid = [list(r) for r in grid]
-    for r, under in sorted(stacked.items(), reverse=True):
-        if r + 1 >= len(grid):
-            continue
-        def starts(row):
-            out, c = {}, 0
-            for i, cell in enumerate(row):
-                out[c] = i
-                c += cell[1]
-            return out
-        if any(cell[2] > 1 for cell in grid[r] + grid[r + 1]):
-            continue
-        up, lo = starts(grid[r]), starts(grid[r + 1])
-        drop = []
-        for c, iu in up.items():
-            cu = grid[r][iu]
-            if c in under or cu[2] != 1 or c not in lo:
-                continue
-            il = lo[c]
-            cl = grid[r + 1][il]
-            if cl[1] != cu[1] or cl[2] != 1:
-                continue
-            grid[r][iu] = ((cu[0] + " " + cl[0]).strip(), cu[1], 2)
-            drop.append(il)
-        grid[r + 1] = [cell for i, cell in enumerate(grid[r + 1]) if i not in set(drop)]
-    return grid
-
-
 def read_table(pd: PageData, box, method: str = "blend", fallback=None):
     """(box, grid). The box is trimmed when a caption above or a footnote
     below was caught inside it; the grid is rows of (text, colspan, rowspan).
 
     Like HTML, a cell that a rowspan from above already covers is left out of
-    its row. method="blend" (default) keeps a column gap or row break when the
-    mean of the net's and LightGBM's probabilities is at least 0.5;
-    method="net" uses the net alone (structure_net.py), method="learned" the
-    two LightGBM models alone (structure_learned.py), and method="rules" uses
-    the hand-written rules below. "learned" falls back to "rules" if the model
-    files or LightGBM are missing; "blend" and "net" fall back to "learned"
-    if the net or onnxruntime is missing.
+    its row. method="blend" (default, and what tablefind ships) keeps a column
+    gap or row break when the mean of the net's and LightGBM's probabilities
+    is at least 0.5; method="net" uses the net alone (structure_net.py) and
+    method="learned" the two LightGBM models alone (structure_learned.py).
+    Both are kept for comparisons; the hand-written rules that used to be the
+    fallback are in train/structure_rules.py.
 
     fallback=(doc, page index[, "all" or "unsure"[, log]]): when our own reading
     looks unsure (or always, with "all"), also ask the
@@ -303,22 +76,18 @@ def read_table(pd: PageData, box, method: str = "blend", fallback=None):
     without it, or with method other than "blend", nothing changes.
     """
     from . import structure_learned as L
+    if method not in METHODS:
+        raise ValueError(f"method must be one of {METHODS}, not {method!r}")
     P = L.prep(pd, box)
     if P is None:
         return tuple(box), []
-    lines, sigs, lh = P["lines"], P["sigs"], P["lh"]
-    if method in ("blend", "net"):
-        from . import structure_net as N
-        if N.session() is None or L.models() is None:
-            method = "learned"
-        else:
-            probs = {}
-            seps, rows = N.layout_blend(P, probs=probs) if method == "blend" else N.layout(P)
-    if method == "learned" and L.models() is not None:
+    lines = P["lines"]
+    probs = {}
+    if method == "learned":
         seps, rows = L.layout(P)
-    elif method not in ("blend", "net"):
-        seps, _ = _column_separators(sigs, box, lh, P["vr"])
-        rows = _rows(lines, sigs, P["hr"], lh, len(seps) + 1, seps)
+    else:
+        from . import structure_net as N
+        seps, rows = N.layout_blend(P, probs=probs) if method == "blend" else N.layout(P)
     grid = finish(pd, box, P, seps, rows)
     if fallback is not None and method == "blend":
         grid = _tatr_fallback(fallback, pd, box, P, probs, grid)
@@ -328,6 +97,9 @@ def read_table(pd: PageData, box, method: str = "blend", fallback=None):
     if P["trimmed"][1]:
         b = min(b, max(w.bottom for w in lines[-1]) + 1.0)
     return (x0, t, x1, b), grid
+
+
+METHODS = ("blend", "net", "learned")
 
 
 HEADER_JOIN = {"0": False, "join": "join", "both": True}.get(os.environ.get("TABLEFIND_HEADER_JOIN", "caption"), "caption")
@@ -379,22 +151,16 @@ def _join_header(lines, sigs, seps, rows, caption=True, join=True):
 
 def finish(pd, box, P, seps, rows, stack_split=None, header_join=None):
     """Grid of (text, colspan, rowspan) rows from column separators and rows of
-    line indexes: stacked values split, wrapped header lines joined, header
-    rows split (if on), cells placed, ruled row spans applied."""
+    line indexes: stacked values split, wrapped header lines joined, cells
+    placed, ruled row spans applied."""
     lines, sigs, lh = P["lines"], P["sigs"], P["lh"]
     if STACK_SPLIT if stack_split is None else stack_split:
         rows = _split_stacked(lines, sigs, seps, rows)
     hj = HEADER_JOIN if header_join is None else header_join
     if hj:
         rows = _join_header(lines, sigs, seps, rows, caption=CAPTION_ROW and hj != "join", join=hj != "caption")
-    stacked = set()
-    if HEADER_SPLIT:
-        rows, stacked = _split_header_rows(lines, sigs, seps, rows)
     grid = _grid(lines, sigs, seps, rows)
-    grid = _apply_rowspans(grid, _ruled_rowspans(pd, box, lines, rows, seps, lh))
-    if stacked:
-        grid = _stack_spans(grid, stacked)
-    return grid
+    return _apply_rowspans(grid, _ruled_rowspans(pd, box, lines, rows, seps, lh))
 
 
 def _tatr_fallback(ctx, pd, box, P, probs, grid):

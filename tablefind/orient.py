@@ -91,11 +91,6 @@ def segs_to_view(hs, vs, k: int, W: float, H: float):
     return oh, ov
 
 
-def segs_to_page(hs, vs, k: int, W: float, H: float):
-    """Rules of the view turned by k (a W x H page) back on the page."""
-    return segs_to_view(hs, vs, (4 - k) % 4, *size(k, W, H))
-
-
 def turn_of_direction(a: float, b: float) -> int:
     """Quarter turns that make text upright whose direction is (a, b) in PDF
     space (y up), e.g. the first row of a character's matrix."""

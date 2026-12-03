@@ -1,18 +1,14 @@
-"""Read a page's words and drawn line segments, with two interchangeable backends.
-
-* `load_pdfplumber` uses pdfplumber (pdfminer, pure Python). Accurate, slow.
-* `load_pdfium` talks to pdfium (C, Apache/BSD licence) through pypdfium2.
-  Same output, many times faster, and keeps the plain `pip install` story.
+"""Read a page's words and drawn line segments with pdfium (C, Apache/BSD
+licence) through pypdfium2.
 
 Output is a `PageData` with coordinates in points, origin top-left, measured
-from the top-left of the page's CropBox (the visible page). pdfplumber measures
-from the MediaBox instead; `crop_shift` converts between the two.
+from the top-left of the page's CropBox (the visible page). (The benchmark's
+pdfplumber reader, which measures from the MediaBox, is in bench/methods.py.)
 """
 
 from __future__ import annotations
 
 import ctypes
-import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -53,26 +49,6 @@ class PageData:
 MIN_SEG = 5.0      # ignore strokes shorter than this (points)
 AXIS_TOL = 1.0     # how far from horizontal/vertical a stroke may be
 THICK_RECT = 4.0   # a filled rect thinner than this counts as a rule
-
-
-# --------------------------------------------------------------------------
-# pdfplumber backend
-# --------------------------------------------------------------------------
-def load_pdfplumber(page) -> PageData:
-    """`page` is a pdfplumber Page."""
-    pd = PageData(float(page.width), float(page.height),
-                  rotation=int(page.rotation or 0))
-    for w in page.extract_words(keep_blank_chars=False, use_text_flow=False):
-        pd.words.append(Word(w["x0"], w["top"], w["x1"], w["bottom"], w["text"]))
-    for e in page.edges:
-        b = (e["x0"], e["top"], e["x1"], e["bottom"])
-        if e.get("orientation") == "h" and b[2] - b[0] > MIN_SEG:
-            pd.hsegs.append(b)
-        elif e.get("orientation") == "v" and b[3] - b[1] > MIN_SEG:
-            pd.vsegs.append(b)
-    pd.n_chars = len(page.chars)
-    pd.n_images = len(page.images)
-    return pd
 
 
 # --------------------------------------------------------------------------
@@ -428,15 +404,3 @@ def visible_box(page) -> tuple[float, float, float, float]:
     if x1 <= x0 or y1 <= y0:
         return mx0, my0, mx1, my1
     return x0, y0, x1, y1
-
-
-def crop_shift(pdf: pdfium.PdfDocument, index: int) -> tuple[float, float]:
-    """(dx, dy) to add to MediaBox-top-left coordinates (pdfplumber's) to get
-    CropBox-top-left coordinates (ours)."""
-    page = pdf[index]
-    try:
-        mx0, my0, mx1, my1 = page.get_mediabox()
-        cx0, cy0, cx1, cy1 = visible_box(page)
-    finally:
-        page.close()
-    return (mx0 - cx0, cy1 - my1)

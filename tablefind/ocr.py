@@ -764,13 +764,6 @@ def detect_views(doc: pdfium.PdfDocument, index: int, dpi: int = DPI,
     return views
 
 
-def page_from_image(doc: pdfium.PdfDocument, index: int, box=None, dpi: int = DPI,
-                    engine: str = "rapidocr") -> PageData:
-    """A `PageData` read from the rendered page (or only `box`), ignoring the
-    text layer and the drawing commands (the main view of `scan_views`)."""
-    return scan_views(doc, index, box, dpi, engine)[0]
-
-
 def picture_boxes(doc: pdfium.PdfDocument, index: int, min_area: float = 0.02):
     """Boxes (points, visible page top-left) of the image objects on a page
     covering at least `min_area` of it."""
@@ -870,14 +863,6 @@ def add_image_views(views: list, doc: pdfium.PdfDocument, index: int, boxes,
     return views
 
 
-def add_image_words(pd: PageData, doc: pdfium.PdfDocument, index: int, boxes,
-                    dpi: int = DPI, engine: str = "rapidocr") -> PageData:
-    """Read each box from pixels and add its words and rules to `pd` (text
-    in other directions is left out; see `add_image_views`)."""
-    add_image_views([pd], doc, index, boxes, dpi, engine)
-    return pd
-
-
 def table_pages(doc: pdfium.PdfDocument, index: int, pd: PageData, boxes, dpi: int = DPI,
                 engine: str = "rapidocr", pad: float = 4.0) -> list[PageData]:
     """For each box, a copy of `pd` whose words and rules inside the box come
@@ -909,13 +894,6 @@ def table_pages(doc: pdfium.PdfDocument, index: int, pd: PageData, boxes, dpi: i
             vsegs=[s for s in pd.vsegs if not seg_in(s)] + [s for s in vs if seg_in(s)],
             n_chars=pd.n_chars, n_images=pd.n_images, rotation=pd.rotation, turn=pd.turn))
     return out
-
-
-def table_page(doc: pdfium.PdfDocument, index: int, pd: PageData, box, dpi: int = DPI,
-               engine: str = "rapidocr", pad: float = 4.0) -> PageData:
-    """A copy of `pd` whose words and rules inside `box` come from the
-    rendered table area instead of the PDF."""
-    return table_pages(doc, index, pd, [box], dpi, engine, pad)[0]
 
 
 # ------------------------------------------------------------------ one entry
@@ -953,9 +931,3 @@ def read_views(doc: pdfium.PdfDocument, index: int, words: str = "auto",
         if areas:
             views = add_image_views(views, doc, index, areas, dpi, engine)
     return views
-
-
-def read_page(doc: pdfium.PdfDocument, index: int, words: str = "auto",
-              engine: str = "rapidocr", dpi: int = DPI) -> PageData:
-    """The main view of `read_views`."""
-    return read_views(doc, index, words, engine, dpi)[0]

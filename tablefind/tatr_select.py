@@ -156,9 +156,3 @@ def share(records):
                 r["use"] = use
                 changed.append(r)
     return changed
-
-
-def choose(feats, ocr: bool = False) -> bool:
-    m = models()
-    thr = CHOOSE_OCR_THR if ocr else CHOOSE_THR
-    return bool(m) and float(m["ocr" if ocr else "pdf"][1].predict(np.array([feats]), num_threads=1)[0]) > thr
