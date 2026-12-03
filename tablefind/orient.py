@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import math
 
+from .geometry import UnionFind
+
 
 def size(k: int, W: float, H: float) -> tuple[float, float]:
     """(width, height) after `k` quarter turns of a W x H page (or back)."""
@@ -106,13 +108,7 @@ def clusters(boxes, gap: float, gap_y: float | None = None) -> list[list[int]]:
     through others, share a group."""
     gy = gap if gap_y is None else gap_y
     n = len(boxes)
-    parent = list(range(n))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
+    uf = UnionFind(n)
     order = sorted(range(n), key=lambda i: boxes[i][0])
     for a in range(n):
         i = order[a]
@@ -121,8 +117,5 @@ def clusters(boxes, gap: float, gap_y: float | None = None) -> list[list[int]]:
             if boxes[j][0] - gap > boxes[i][2]:
                 break
             if boxes[i][1] - gy <= boxes[j][3] and boxes[j][1] - gy <= boxes[i][3]:
-                parent[find(i)] = find(j)
-    out: dict = {}
-    for i in range(n):
-        out.setdefault(find(i), []).append(i)
-    return list(out.values())
+                uf.union(i, j)
+    return uf.groups()

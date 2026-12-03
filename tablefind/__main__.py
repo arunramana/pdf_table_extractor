@@ -15,7 +15,7 @@ from pathlib import Path
 import pypdfium2 as pdfium
 
 from .api import TableFinder
-from .ocr import ENGINES, WORDS
+from .ocr import ENGINES, SCANS, WORDS
 
 
 def render_area(doc: pdfium.PdfDocument, pno: int, box, pad: float, dpi: int, out_png: Path,
@@ -60,13 +60,19 @@ def main(argv=None) -> int:
     ap.add_argument("--fallback", nargs="?", const="unsure", choices=("unsure", "all"),
                     help="Table Transformer for rows and columns of unsure tables, or of all tables "
                          "(needs its model file)")
+    ap.add_argument("--scan", choices=SCANS, help="scanned pages: detect (find tables, then OCR "
+                    "only them; default) or page (OCR the whole page)")
+    ap.add_argument("--ocr-threads", type=int, help="OCR threads, 0 for every core (default)")
+    ap.add_argument("--tatr-model", type=Path, help="Table Transformer ONNX file for --fallback "
+                    "(default ~/.cache/tablefind/tatr_structure.onnx)")
     args = ap.parse_args(argv)
 
     if args.render and not args.out:
         ap.error("--render needs --out")
     finder = TableFinder(min_score=args.min_score, words=args.words,
                          ocr_engine=args.ocr_engine, dpi=args.dpi,
-                         fallback={'unsure': True, 'all': 'all'}.get(args.fallback))
+                         fallback={'unsure': True, 'all': 'all'}.get(args.fallback),
+                         scan=args.scan, ocr_threads=args.ocr_threads, tatr_model=args.tatr_model)
     doc = pdfium.PdfDocument(str(args.pdf))
     try:
         tables = finder.find(doc, args.pages)

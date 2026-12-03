@@ -308,3 +308,17 @@ def test_scan_detector():
     assert views[0].det, "the detector found no table"
     assert [t.rows for t in find_tables(SAMPLE, pages=[1], words="scan")] == \
         [t.rows for t in find_tables(SCANNED, pages=[1])]
+
+
+def test_options_checked():
+    """scan, ocr_threads and tatr_model are TableFinder arguments (their
+    TABLEFIND_* environment variables are only the defaults)."""
+    import pytest
+    from tablefind import TableFinder
+    with pytest.raises(ValueError):
+        TableFinder(scan="sideways")
+    if _have_ocr():
+        import pypdfium2 as pdfium
+        from tablefind.ocr import read_views
+        doc = pdfium.PdfDocument(str(SAMPLE))
+        assert not read_views(doc, 0, "scan", scan="page")[0].det   # whole page, no detector

@@ -36,3 +36,12 @@ def test_no_model_files_no_change(monkeypatch, tmp_path):
     plain = [t.html for t in find_tables(SAMPLE)]
     with_opts = [t.html for t in TableFinder(fallback=True).find(SAMPLE)]
     assert plain == with_opts
+
+
+def test_tatr_model_argument(tmp_path):
+    import tablefind.tatr as T
+    try:
+        TableFinder(fallback=True, tatr_model=tmp_path / "missing.onnx")
+        assert T.model_path() == tmp_path / "missing.onnx" and not T.available()
+    finally:
+        T._PATH, T._SESSION = None, None

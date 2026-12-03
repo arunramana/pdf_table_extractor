@@ -13,25 +13,18 @@ Each returns the box unchanged when it is not sure.
 
 from __future__ import annotations
 
-import os
 import re
 from statistics import median
 
 import numpy as np
 
+from ._util import NUM_RE, words_in
 from .layout import text_lines
-from .loader import PageData, Word
+from .loader import PageData
 
 CAPTION_RE = re.compile(r"^\s*(table|tab\.|tbl\.|tableau)\s*[0-9IVX]+[.:\s-]", re.IGNORECASE)
-NUM_RE = re.compile(r"^[\$€£(]*[-–+]?[\d.,]+%?\)?$")
 PAD = 1.0
-SIDE_SPLIT = os.environ.get("TABLEFIND_SIDE_SPLIT", "1") != "0"
-
-
-def _words_in(pd: PageData, box) -> list[Word]:
-    x0, t, x1, b = box
-    return [w for w in pd.words
-            if x0 - 1 <= (w.x0 + w.x1) / 2 <= x1 + 1 and t - 1 <= (w.top + w.bottom) / 2 <= b + 1]
+SIDE_SPLIT = True
 
 
 def _extent(words, box):
@@ -44,7 +37,7 @@ def _extent(words, box):
 def split_at_captions(pd: PageData, box) -> list[tuple]:
     """Split where a "Table N" caption line sits inside the box, with at
     least two lines of table on each side."""
-    words = _words_in(pd, box)
+    words = words_in(pd, box)
     lines = text_lines(words)
     if len(lines) < 6:
         return [tuple(box)]
@@ -93,7 +86,7 @@ def side_gaps(pd: PageData, box) -> list[tuple]:
     x0, t, x1, b = box
     if b <= t or x1 <= x0 or not pd.vsegs or not pd.hsegs:
         return []
-    ws = _words_in(pd, box)
+    ws = words_in(pd, box)
     # text-layer PDFs only: rules found in scans are broken and doubled, and
     # the test cut real scanned tables apart (real scans, 7 of 212 lost)
     if len(ws) < 8 or sum(w.ocr for w in ws) > 0.5 * len(ws):
@@ -110,7 +103,7 @@ def split_side_by_side(pd: PageData, box) -> list[tuple]:
     cuts = side_gaps(pd, box)
     if not cuts:
         return [tuple(box)]
-    words = _words_in(pd, box)
+    words = words_in(pd, box)
     parts, left = [], box[0]
     for xa, _, xb, _ in cuts:
         parts.append((left, box[1], xa + PAD, box[3]))
@@ -165,7 +158,7 @@ def trim_beside_prose(pd: PageData, box):
     """If an empty vertical gutter splits the box into running prose on one
     side and a table on the other, keep the table side. Returns
     (box, stats of the side that was cut off, or None)."""
-    words = _words_in(pd, box)
+    words = words_in(pd, box)
     if len(words) < 12:
         return tuple(box), None
     x0, t, x1, b = box

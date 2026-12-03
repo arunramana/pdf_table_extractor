@@ -90,9 +90,11 @@ tried and dropped, are in [`results/`](results/).
 | `words="auto"` (default) | Use the PDF's text layer; OCR pictures of tables, and read scanned pages as `words="scan"` does. |
 | `words="pdf"` | Text layer only, never OCR. |
 | `words="image"` | Find tables as usual, then read each table's cells from the rendered image (for PDFs with a garbled text layer). |
-| `words="scan"` | Ignore the text layer and read from pixels: a small net finds the tables first, and only those areas are OCR'd (about twice as fast as reading the whole page; `TABLEFIND_SCAN=page` reads the whole page). |
+| `words="scan"` | Ignore the text layer and read from pixels: a small net finds the tables first, and only those areas are OCR'd (about twice as fast as reading the whole page). |
+| `scan="page"` | On scanned pages, OCR the whole page instead of only the tables the net finds. |
 | `pages=[1, 3]` | Only these pages. |
 | `ocr_engine="tesseract"` | Use an installed Tesseract instead of RapidOCR. |
+| `ocr_threads=1` | OCR threads (default 0, every core). |
 | `fallback=True` | Also run Microsoft's Table Transformer on tables whose rows and columns look unsure, and keep its grid when a small model expects it to be better (about 0.15 s a page). `fallback="all"` runs it on every table (about 0.7 s a page, most accurate). Needs the model file, see below. |
 
 Each table also has `t.box` (x0, top, x1, bottom in points), `t.score`,
@@ -112,7 +114,8 @@ Scanned pages take a few seconds each, almost all of it OCR.
 
 The Table Transformer for `fallback` (116 MB) is not in the package: make it once with
 `python train/export_tatr.py tatr_structure.onnx` (needs PyTorch and transformers), then put
-it at `~/.cache/tablefind/tatr_structure.onnx` or set `TABLEFIND_TATR` to its path.
+it at `~/.cache/tablefind/tatr_structure.onnx`, or pass its path as `TableFinder(tatr_model=...)`
+(`--tatr-model` on the command line, or the `TABLEFIND_TATR` environment variable).
 
 ## How it works
 

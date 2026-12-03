@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT / "train"))
 
 from train_structure import fin_records, fin_tables, word_cells  # noqa: E402
 
-from tablefind.structure_net import NUMRE  # noqa: E402
+from tablefind._util import NUM_RE as NUMRE  # noqa: E402
 
 
 def bands(ext):

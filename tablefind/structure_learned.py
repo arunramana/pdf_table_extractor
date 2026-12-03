@@ -11,11 +11,11 @@ training pages kept apart from the benchmark (train/train_structure.py).
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from statistics import median
 
+from ._util import runs, words_in
 from .align import _clean_line, signatures
 from .layout import text_lines
 from .loader import Word
@@ -37,7 +37,7 @@ SP_MAX = 0.25
 # font size comes from the table's median ink height above the baseline,
 # which is ASC of the font size (0.716 measured on clean renders of the dev
 # pages; the baseline itself matched the text layer's to 1%).
-FONT_BOXES = os.environ.get("TABLEFIND_FONT_BOXES", "1") != "0"
+FONT_BOXES = True
 ASC = 0.72
 
 
@@ -64,7 +64,7 @@ def _font_boxes(lines):
     return out
 
 
-BULLETS = os.environ.get("TABLEFIND_BULLETS", "1") != "0"
+BULLETS = True
 BULLET_CHARS = set("•▪◦‣∙")
 
 
@@ -88,8 +88,8 @@ def _join_bullets(ln, lh):
 
 def prep(pd, box):
     """Words, lines, cells and rules of one table box."""
-    from .structure import _drop_spaced_leaders, _rules_in, _words_in
-    words = _words_in(pd, box)
+    from .structure import _drop_spaced_leaders, _rules_in
+    words = words_in(pd, box)
     if not words:
         return None
     lines = text_lines(words)
@@ -117,7 +117,7 @@ CAPTION_RE = re.compile(r"^(table|tab\.|figure|fig\.|exhibit|chart)\s*[\dIVX]", 
 # into several cells
 CAPTION_STRONG_RE = re.compile(
     r"^(table|tab\.|figure|fig\.|exhibit|chart)\s*[A-Z]?[-.]?\s?[\dIVX]+(\.\d+)*[a-z]?\s*[.:\-–]\s", re.I)
-CAPTION_GAP = float(os.environ.get("TABLEFIND_CAPTION_GAP", "0.5"))  # line heights
+CAPTION_GAP = 0.5  # line heights
 NOTE_RE = re.compile(r"^(sources?|notes?|n\.b\.|\*+|[†‡§¹²³⁴⁵]|\(?[a-z0-9]\)|[a-z0-9]\))\s*[:.]?\s", re.I)
 
 
@@ -163,14 +163,6 @@ ROW_FEATS = ['gap_lh', 'gap_rel_med', 'gap_rel_prev', 'gap_rel_next', 'rule_betw
 COL_FEATS = ['width_lh', 'cover_multi', 'cover_all', 'n_multi', 'left_edge_al', 'right_edge_al',
              'num_left', 'num_right', 'vrule', 'pos', 'rel_pos', 'thr_level', 'gap_rank',
              'n_cand', 'cross_lines', 'left_fill', 'right_fill', 'width_rel_med']
-NUMRE = re.compile(r'^[\$€£(]*[-–+]?[\d.,]+%?\)?$')
-
-
-def _runs(mask):
-    """(start, end) of each run of True in a 1-d bool array."""
-    import numpy as np
-    d = np.diff(np.concatenate(([0], mask.astype(np.int8), [0])))
-    return zip(np.flatnonzero(d == 1).tolist(), np.flatnonzero(d == -1).tolist())
 
 
 def gutter_cands(P):
@@ -197,7 +189,7 @@ def gutter_cands(P):
     out = {}
     levels = [0, 1, 2, max(3, int(0.1 * nm)), int(0.2 * nm), int(0.35 * nm)]
     for li, t in enumerate(levels):
-        for i, j in _runs(cov_m <= t):
+        for i, j in runs(cov_m <= t):
             if i > 0 and j < n and (j - i) * step >= 1.0 and (i, j) not in out:
                 out[i, j] = li
     if not out:

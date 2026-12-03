@@ -13,7 +13,6 @@ Works from the PDF's own words and drawn lines, like the rest of tablefind.
 
 from __future__ import annotations
 
-import os
 import re
 
 import html as _html
@@ -39,12 +38,6 @@ def _drop_spaced_leaders(ln: list[Word]) -> list[Word]:
         else:
             i += 1
     return [w for w, k in zip(ln, keep) if k]
-
-
-def _words_in(pd: PageData, box, pad=1.0) -> list[Word]:
-    x0, t, x1, b = box
-    return [w for w in pd.words
-            if x0 - pad <= (w.x0 + w.x1) / 2 <= x1 + pad and t - pad <= (w.top + w.bottom) / 2 <= b + pad]
 
 
 def _rules_in(pd: PageData, box, lh):
@@ -102,8 +95,10 @@ def read_table(pd: PageData, box, method: str = "blend", fallback=None):
 METHODS = ("blend", "net", "learned")
 
 
-HEADER_JOIN = {"0": False, "join": "join", "both": True}.get(os.environ.get("TABLEFIND_HEADER_JOIN", "caption"), "caption")
-CAPTION_ROW = os.environ.get("TABLEFIND_CAPTION_ROW", "1") != "0"
+# Header handling in finish(): False (none), "caption" (a caption line above
+# the header becomes its own row), "join" (wrapped header lines are joined),
+# True (both). The models were scored with "caption".
+HEADER_JOIN = "caption"
 _YEAR = re.compile(r"^(19|20)\d\d$")
 
 
@@ -158,7 +153,7 @@ def finish(pd, box, P, seps, rows, stack_split=None, header_join=None):
         rows = _split_stacked(lines, sigs, seps, rows)
     hj = HEADER_JOIN if header_join is None else header_join
     if hj:
-        rows = _join_header(lines, sigs, seps, rows, caption=CAPTION_ROW and hj != "join", join=hj != "caption")
+        rows = _join_header(lines, sigs, seps, rows, caption=hj != "join", join=hj != "caption")
     grid = _grid(lines, sigs, seps, rows)
     return _apply_rowspans(grid, _ruled_rowspans(pd, box, lines, rows, seps, lh))
 
@@ -188,7 +183,7 @@ def structure(pd: PageData, box, method: str = "blend") -> list[list[tuple[str, 
 
 
 _NUM = re.compile(r"^[\s$€£(+\-–−]*\d[\d.,\s]*[)%]*$")
-STACK_SPLIT = os.environ.get("TABLEFIND_STACK_SPLIT", "1") != "0"
+STACK_SPLIT = True   # split cells holding values stacked on several lines
 
 
 def _line_cells(lines, sigs, seps):
