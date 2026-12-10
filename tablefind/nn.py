@@ -81,8 +81,6 @@ def target_mask(pd: PageData, tables) -> np.ndarray:
 def components(mask: np.ndarray) -> list[tuple[int, int, int, int, list]]:
     """Connected blobs via run-length union-find. Returns (r0, c0, r1, c1, runs)."""
     runs = []   # (row, c0, c1)
-    prev = []
-    uf_parent: list[int] = []
     uf = None
     row_runs = []
     for r in range(mask.shape[0]):

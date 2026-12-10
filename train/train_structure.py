@@ -321,14 +321,16 @@ def main():
     if a.validate:
         from run_structure import _pair_scores
         from tablefind import structure_learned as L
-        from tablefind.structure import table_html
+        from structure_rules import read_table_rules
+        from tablefind.structure import read_table, to_html
         L._MODELS = (cols, rows)
         val = html_tables(a.validate, set(json.load(open(a.validate_groups))), keep=True)
         res = defaultdict(list)
         for t in val:
             pd = load_pdfium(pdfium.PdfDocument(t["pdf"]), t["page"] - 1)
             for m in ("rules", "learned"):
-                res[t["dataset"], m].append(_pair_scores((table_html(pd, t["box"], m), t["html"])))
+                grid = (read_table_rules(pd, t["box"]) if m == "rules" else read_table(pd, t["box"], m))[1]
+                res[t["dataset"], m].append(_pair_scores((to_html(grid), t["html"])))
         print("validation on answer-key boxes (mean GriTS-Top / GriTS-Con / TEDS):")
         for (ds, m), v in sorted(res.items()):
             print(f"  {ds:10s} {m:8s} n={len(v):4d}  " + " / ".join(f"{x:.3f}" for x in np.mean(v, 0)))

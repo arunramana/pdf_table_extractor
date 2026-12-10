@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pypdfium2 as pdfium
 
-from .api import METHODS, TableFinder
+from .api import TableFinder
 from .ocr import ENGINES, WORDS
 
 
@@ -51,7 +51,6 @@ def main(argv=None) -> int:
     ap.add_argument("--render", action="store_true", help="also save a PNG crop of each table (needs pillow)")
     ap.add_argument("--dpi", type=int, default=200, help="render resolution for OCR and PNG crops")
     ap.add_argument("--pad", type=float, default=6.0, help="padding around PNG crops, in points")
-    ap.add_argument("--method", choices=METHODS, default="hybrid")
     ap.add_argument("--min-score", type=float, default=0.5)
     ap.add_argument("--words", choices=WORDS, default="auto",
                     help="where words come from: auto (text layer; OCR for scans and pictures), "
@@ -61,15 +60,13 @@ def main(argv=None) -> int:
     ap.add_argument("--fallback", nargs="?", const="unsure", choices=("unsure", "all"),
                     help="Table Transformer for rows and columns of unsure tables, or of all tables "
                          "(needs its model file)")
-    ap.add_argument("--fill-words", action="store_true",
-                    help="language model fixes low-confidence OCR words on scans (needs its model files)")
     args = ap.parse_args(argv)
 
     if args.render and not args.out:
         ap.error("--render needs --out")
-    finder = TableFinder(args.method, args.min_score, words=args.words,
+    finder = TableFinder(min_score=args.min_score, words=args.words,
                          ocr_engine=args.ocr_engine, dpi=args.dpi,
-                         fallback={'unsure': True, 'all': 'all'}.get(args.fallback), fill_words=args.fill_words or None)
+                         fallback={'unsure': True, 'all': 'all'}.get(args.fallback))
     doc = pdfium.PdfDocument(str(args.pdf))
     try:
         tables = finder.find(doc, args.pages)

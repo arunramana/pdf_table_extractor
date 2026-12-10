@@ -29,10 +29,6 @@ def test_hybrid():
     _check_sample(find_tables(SAMPLE))
 
 
-def test_nn_only():
-    _check_sample(find_tables(SAMPLE, method="nn"))
-
-
 def test_inputs():
     a = find_tables(str(SAMPLE), pages=[2])
     b = find_tables(SAMPLE.read_bytes(), pages=[2])
@@ -70,7 +66,7 @@ def test_structure_methods():
     t = find_tables(SAMPLE, pages=[1])[0]
     d = pdfium.PdfDocument(str(SAMPLE))
     pd = load_pdfium(d, 0)
-    for m in ("blend", "net", "learned", "rules"):
+    for m in ("blend", "net", "learned"):
         _, grid = read_table(pd, t.box, m)
         assert len(grid) == 6 and all(sum(c[1] for c in r) == 5 for r in grid), m
     d.close()

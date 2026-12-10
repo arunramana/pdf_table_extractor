@@ -62,18 +62,16 @@ def rasterize(boxes, numeric, w_pt, h_pt, lh):
 
 
 def session():
-    """The ONNX session, or None if onnxruntime or the model file is missing."""
+    """The ONNX session, loaded once. The net ships with tablefind, so a
+    missing or broken file is an error."""
     global _SESSION
     if _SESSION is None:
-        try:
-            import onnxruntime as ort
-            so = ort.SessionOptions()
-            so.intra_op_num_threads = 1
-            so.inter_op_num_threads = 1
-            _SESSION = ort.InferenceSession(str(NET_FILE), so, providers=["CPUExecutionProvider"])
-        except Exception:  # noqa: BLE001 - caller falls back to another method
-            _SESSION = False
-    return _SESSION or None
+        import onnxruntime as ort
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = 1
+        so.inter_op_num_threads = 1
+        _SESSION = ort.InferenceSession(str(NET_FILE), so, providers=["CPUExecutionProvider"])
+    return _SESSION
 
 
 def profiles(boxes, numeric, w_pt, h_pt, lh):

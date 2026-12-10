@@ -263,15 +263,13 @@ def row_pairs(P, seps):
 
 
 def models():
-    """(columns model, rows model), or None if LightGBM or the files are missing."""
+    """(columns model, rows model), loaded once. They ship with tablefind, so a
+    missing or broken file is an error, not a reason to read tables worse."""
     global _MODELS
     if _MODELS is None:
-        try:
-            import lightgbm as lgb
-            _MODELS = (lgb.Booster(model_file=str(COLS_MODEL)), lgb.Booster(model_file=str(ROWS_MODEL)))
-        except Exception:  # noqa: BLE001 - fall back to the rule-based layout
-            _MODELS = False
-    return _MODELS or None
+        import lightgbm as lgb
+        _MODELS = (lgb.Booster(model_file=str(COLS_MODEL)), lgb.Booster(model_file=str(ROWS_MODEL)))
+    return _MODELS
 
 
 def pick_gutters(cands, p, thr=0.5):
