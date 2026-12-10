@@ -3,11 +3,13 @@ boundaries on our cells (mix 1.01/1.01 + split). Gate decides whether TATR runs 
 usage: ana_mix_choose.py MIX.pkl [save]"""
 import sys, pickle
 from collections import defaultdict
-sys.path[:0] = [r"C:/coding/pdf_table_extractor/out/tatr", r"C:/coding/pdf_table_extractor"]
 import os
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[1]   # the repository
+sys.path[:0] = [str(ROOT / "train"), str(ROOT)]
 import numpy as np
 import lightgbm as lgb
-from ana_select import fam
+from tatr_folds import fam
 from tablefind.tatr_select import cheap_features, pair_features
 
 d = pickle.load(open(sys.argv[1], "rb"))
@@ -91,17 +93,16 @@ for dev in (False, True):
     print("  best of 3 ", " ".join(f"{ds} {2 * tp[ds] / den[ds, dev]:.3f}" for ds in DS))
 
 if len(sys.argv) > 2 and sys.argv[2] == "save":
-    out = r"C:/coding/pdf_table_extractor/tablefind"
+    out = str(ROOT / "tablefind")
     lgb.train(prm, lgb.Dataset(X1[lab], ybest[lab]), 200).save_model(out + "/tatr_gate_lgbm.txt")
     pb = dict(prm, objective="binary")
     lgb.train(pb, lgb.Dataset(X2[lab], (yt[lab] > 0).astype(float), weight=np.abs(yt[lab]) + 1e-3),
               200).save_model(out + "/tatr_choose_lgbm.txt")
-    lgb.train(prm, lgb.Dataset(X2[lab], ym[lab]), 200).save_model(out + "/tatr_mix_lgbm.txt")
-    print("saved gate, chooser (TATR grid) and chooser (mixed grid)")
+    print("saved gate and chooser")
 
 if len(sys.argv) > 2 and sys.argv[2] == "save":
     import json, os
-    FD = r"C:/coding/pdf_table_extractor/out/tatr/" + os.environ.get("FOLDS_OUT", "folds3")
+    FD = str(ROOT / "out" / "tatr" / os.environ.get("FOLDS_OUT", "folds3"))
     os.makedirs(FD, exist_ok=True)
     for k in range(5):
         tr = (f != k) & lab

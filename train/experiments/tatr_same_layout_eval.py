@@ -3,9 +3,11 @@ each group (same PDF, same header text), out of fold over 3 splits.
 usage: ana_group.py PKL [BASE=ours1]"""
 import sys, os, pickle, re
 from collections import defaultdict
-sys.path[:0] = [r"C:/coding/pdf_table_extractor/out/tatr", r"C:/coding/pdf_table_extractor"]
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[2]   # the repository
+sys.path[:0] = [str(ROOT / "train"), str(ROOT)]
 import numpy as np, lightgbm as lgb
-from ana_select import fam
+from tatr_folds import fam
 from tablefind.tatr_select import cheap_features, pair_features, parse_html
 
 d = pickle.load(open(sys.argv[1], "rb"))

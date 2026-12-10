@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tablefind"
-version = "0.1.0"
+dynamic = ["version"]   # tablefind.__version__
 description = "Find tables in PDFs and read their rows and columns from the PDF's own words and lines, or from the rendered page for scans. No PyTorch, no GPU."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -24,16 +24,23 @@ classifiers = [
 
 [project.optional-dependencies]
 render = ["pillow>=9"]
-ocr = ["rapidocr>=3.4"]   # scanned pages and words read from the image (PP-OCR on onnxruntime)
-bench = [
+ocr = ["rapidocr>=3.4", "pillow>=9"]   # scanned pages and words read from the image (PP-OCR on onnxruntime)
+bench = [                 # requirements-bench.txt pins the versions behind results/
     "pdfplumber>=0.11",
+    "pdfminer.six",
     "pymupdf>=1.24",
-    "camelot-py>=0.11",
+    "camelot-py>=2.0",
     "opencv-python-headless>=4.8",
     "scipy>=1.10",
     "table-recognition-metric==0.0.6",
 ]
-train = ["torch>=2.1"]
+train = [                 # retraining the nets; also needs scipy for some scripts
+    "torch>=2.1",
+    "onnx",                 # torch.onnx.export
+    "transformers",         # Table Transformer: export_tatr.py, finetune_tatr.py
+    "timm",
+    "pillow>=9",
+]
 
 [project.scripts]
 tablefind = "tablefind.__main__:main"
@@ -41,5 +48,8 @@ tablefind = "tablefind.__main__:main"
 [tool.setuptools]
 packages = ["tablefind"]
 
+[tool.setuptools.dynamic]
+version = { attr = "tablefind.__version__" }
+
 [tool.setuptools.package-data]
-tablefind = ["table_net.onnx", "rescorer_lgbm.txt", "structure_cols_lgbm.txt", "structure_rows_lgbm.txt", "structure_net.onnx", "table_pixels.onnx", "rescorer_scan_lgbm.txt", "tatr_gate_lgbm.txt", "tatr_choose_lgbm.txt", "tatr_gate_ocr_lgbm.txt", "tatr_choose_ocr_lgbm.txt"]
+tablefind = ["*.onnx", "*_lgbm.txt"]   # every shipped model

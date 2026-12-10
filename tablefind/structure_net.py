@@ -18,16 +18,16 @@ spans, HTML) is shared with the other methods in structure.py.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import numpy as np
+
+from ._util import NUM_RE, onnx_session, runs
 
 NET_FILE = Path(__file__).with_name("structure_net.onnx")
 LH_PX = 6.0        # line height on the canvas, in pixels
 MAX_SIDE = 512     # longest canvas side; bigger tables are scaled down
 MULT = 4           # canvas sides are a multiple of this
-NUMRE = re.compile(r"^[\$€£(]*[-–+]?[\d.,]+%?\)?$")
 _SESSION = None
 
 
@@ -66,11 +66,7 @@ def session():
     missing or broken file is an error."""
     global _SESSION
     if _SESSION is None:
-        import onnxruntime as ort
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = 1
-        so.inter_op_num_threads = 1
-        _SESSION = ort.InferenceSession(str(NET_FILE), so, providers=["CPUExecutionProvider"])
+        _SESSION = onnx_session(NET_FILE)
     return _SESSION
 
 
@@ -82,13 +78,6 @@ def profiles(boxes, numeric, w_pt, h_pt, lh):
     return sig(rl[0]), sig(cl[0]), s
 
 
-def runs(p, thr):
-    """(start, end) index runs where p >= thr."""
-    on = np.concatenate([[False], p >= thr, [False]])
-    d = np.diff(on.astype(np.int8))
-    return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)))
-
-
 def layout(P, thr_cols=0.5, thr_rows=0.5):
     """Column separators (page x) and rows (lists of line indexes) for a table
     prepared by structure_learned.prep."""
@@ -96,7 +85,7 @@ def layout(P, thr_cols=0.5, thr_rows=0.5):
     lines, lh = P["lines"], P["lh"]
     ws = [w for ln in lines for w in ln]
     boxes = np.array([(w.x0 - x0, w.top - t, w.x1 - x0, w.bottom - t) for w in ws], np.float64).reshape(-1, 4)
-    num = [bool(NUMRE.match(w.text)) for w in ws]
+    num = [bool(NUM_RE.match(w.text)) for w in ws]
     pr, pc, s = profiles(boxes, num, x1 - x0, b - t, lh)
 
     # columns: centre of each run of "between columns"; a run must lie
@@ -104,7 +93,7 @@ def layout(P, thr_cols=0.5, thr_rows=0.5):
     lefts = min(w.x0 for w in ws) - x0
     rights = max(w.x1 for w in ws) - x0
     seps = []
-    for a, z in runs(pc, thr_cols):
+    for a, z in runs(pc >= thr_cols):
         c = (a + z) / 2 / s
         if lefts + 0.5 < c < rights - 0.5:
             seps.append(x0 + c)
@@ -139,7 +128,7 @@ def layout_blend(P, w=0.5, thr=0.5, probs=None):
     lines, lh = P["lines"], P["lh"]
     ws = [wd for ln in lines for wd in ln]
     boxes = np.array([(q.x0 - x0, q.top - t, q.x1 - x0, q.bottom - t) for q in ws], np.float64).reshape(-1, 4)
-    num = [bool(NUMRE.match(q.text)) for q in ws]
+    num = [bool(NUM_RE.match(q.text)) for q in ws]
     pr, pc, s = profiles(boxes, num, x1 - x0, b - t, lh)
     cm, rm = L.models()
 

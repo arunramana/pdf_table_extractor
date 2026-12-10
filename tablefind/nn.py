@@ -14,18 +14,17 @@ tight the box is.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from statistics import median
 
 import numpy as np
 
+from ._util import NUM_RE, onnx_session
 from .geometry import UnionFind
 from .loader import PageData
 
 H, W = 256, 192
 CHANNELS = 7
-NUM_RE = re.compile(r"^[\$€£(]*[-–+]?[\d.,]+%?\)?$")
 MODEL_PATH = Path(__file__).with_name("table_net.onnx")
 
 
@@ -147,11 +146,7 @@ def snap(box, pd: PageData):
 
 class TableNet:
     def __init__(self, path: str | Path = MODEL_PATH, threads: int = 1):
-        import onnxruntime as ort
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = threads
-        so.inter_op_num_threads = 1
-        self.sess = ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
+        self.sess = onnx_session(path, threads)
         self.inp = self.sess.get_inputs()[0].name
 
     def prob(self, pd: PageData) -> np.ndarray:

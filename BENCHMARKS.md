@@ -259,8 +259,8 @@ Speed (`--threads 16` for the all-threads row; run nothing else at the same time
 The fallback modes: run the extract step with `TABLEFIND_FALLBACK=1` or `TABLEFIND_FALLBACK=all`
 for a working run. That uses the shipped gate and chooser, which were trained on these tables,
 so it scores higher than the out-of-fold numbers above. The out-of-fold numbers come from
-`train/tatr_eval_tables.py` (our grid and the transformer's on every final table) followed by
-`train/brgm_extra_chooser.py` (3 fold splits).
+`train/experiments/tatr_eval_tables.py` (our grid and the transformer's on every final table) followed by
+`train/experiments/brgm_extra_chooser.py` (3 fold splits).
 
 On Linux or macOS, use `.venv-docling/bin/` instead of `.venv-docling/Scripts/`.
 The LightGBM fold models can move a score by about 0.005 between runs that differ only in their

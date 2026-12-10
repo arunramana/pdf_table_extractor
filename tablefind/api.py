@@ -20,6 +20,7 @@ from typing import Iterable, Optional, Sequence, Union
 
 import pypdfium2 as pdfium
 
+from ._util import inside
 from .loader import PageData
 from .nn import TableNet
 from .orient import view_box_to_page
@@ -94,7 +95,18 @@ class TableFinder:
                         stages: a small net (detect.py) boxes the tables on
                         a 72-dpi copy of the page, then only those areas,
                         padded, are straightened, turned upright and read
-                        with OCR. TABLEFIND_SCAN=page reads the whole page.
+                        with OCR.
+
+    Other options:
+      scan              how scanned pages are read: "detect" (default, as
+                        above) or "page" (OCR the whole page). Default
+                        $TABLEFIND_SCAN, else "detect".
+      ocr_threads       OCR threads, 0 for every core. Default
+                        $TABLEFIND_OCR_THREADS, else 0. Applies to the whole
+                        process (the OCR engine is shared).
+      tatr_model        path of the Table Transformer ONNX file for the
+                        fallback. Default $TABLEFIND_TATR, else
+                        ~/.cache/tablefind/tatr_structure.onnx. Process-wide too.
       fallback          True: on tables whose own rows and columns look unsure,
                         ("all": on every table, a little more accurate, slower)
                         also run Microsoft's Table Transformer (tatr.py) and
@@ -106,15 +118,24 @@ class TableFinder:
 
     def __init__(self, method: str = "hybrid", min_score: float = 0.5, threads: int = 1,
                  words: str = "auto", ocr_engine: str = "rapidocr", dpi: int = 200,
-                 fallback: Union[bool, str, None] = None):
-        from .ocr import ENGINES, WORDS
+                 fallback: Union[bool, str, None] = None, scan: Optional[str] = None,
+                 ocr_threads: Optional[int] = None, tatr_model: Optional[str] = None):
+        from . import ocr
+        from .ocr import ENGINES, SCANS, WORDS
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS}, not {method!r}")
         if words not in WORDS:
             raise ValueError(f"words must be one of {WORDS}, not {words!r}")
         if ocr_engine not in ENGINES:
             raise ValueError(f"ocr_engine must be one of {ENGINES}, not {ocr_engine!r}")
-        self.words, self.ocr_engine, self.dpi = words, ocr_engine, dpi
+        if scan is not None and scan not in SCANS:
+            raise ValueError(f"scan must be one of {SCANS}, not {scan!r}")
+        self.words, self.ocr_engine, self.dpi, self.scan = words, ocr_engine, dpi, scan
+        if ocr_threads is not None:
+            ocr.set_threads(ocr_threads)
+        if tatr_model is not None:
+            from . import tatr
+            tatr.use_model(tatr_model)
         if words == "auto" and not _have_ocr(ocr_engine):
             self.words = "pdf"   # no OCR installed: born-digital pages still work
         elif words in ("image", "scan") and not _have_ocr(ocr_engine):
@@ -126,12 +147,10 @@ class TableFinder:
         self.net = TableNet(threads=threads)
         self._rescorer = None
         self._scan_rescorer = None
-        if method == "hybrid":
-            if not RESCORER_PATH.exists():
-                raise FileNotFoundError(
-                    f"{RESCORER_PATH.name} is missing; reinstall tablefind or use method='nn'")
-            import lightgbm as lgb
-            self._rescorer = lgb.Booster(model_file=str(RESCORER_PATH))
+        if not RESCORER_PATH.exists():
+            raise FileNotFoundError(f"{RESCORER_PATH.name} is missing; reinstall tablefind")
+        import lightgbm as lgb
+        self._rescorer = lgb.Booster(model_file=str(RESCORER_PATH))
         from . import structure_learned
         structure_learned.models()  # load once here, not inside the first table
 
@@ -176,7 +195,7 @@ class TableFinder:
         """Page `pno` (1-based) read as `self.words` says: one view for each
         direction its text runs in, the main one first (`ocr.read_views`)."""
         from .ocr import read_views
-        return read_views(doc, pno - 1, self.words, self.ocr_engine, self.dpi)
+        return read_views(doc, pno - 1, self.words, self.ocr_engine, self.dpi, self.scan)
 
     def find_on_loaded(self, doc: pdfium.PdfDocument, pno: int, pd: Optional[PageData] = None,
                        _log: Optional[list] = None) -> list[Table]:
@@ -238,9 +257,8 @@ def _have_ocr(engine: str) -> bool:
 
 
 def _mostly_ocr(pd: PageData, box) -> bool:
-    from .ocr import _inside
-    inside = [w.ocr for w in pd.words if _inside(w, box)]
-    return bool(inside) and sum(inside) * 2 > len(inside)
+    ocr = [w.ocr for w in pd.words if inside(w, box)]
+    return bool(ocr) and sum(ocr) * 2 > len(ocr)
 
 
 _DEFAULT: dict[tuple, TableFinder] = {}
@@ -248,14 +266,15 @@ _DEFAULT: dict[tuple, TableFinder] = {}
 
 def find_tables(pdf: PdfSource, pages: Optional[Iterable[int]] = None,
                 method: str = "hybrid", min_score: float = 0.5, words: str = "auto",
-                fallback: Union[bool, str, None] = None) -> list[Table]:
+                fallback: Union[bool, str, None] = None, **options) -> list[Table]:
     """Find every table in a PDF and read its rows and columns.
 
     `words` is where the words come from; `fallback` turns on the optional
-    Table Transformer step; see `TableFinder`.
+    Table Transformer step; other keyword `options` (ocr_engine, dpi, scan,
+    ocr_threads, tatr_model) go to `TableFinder`, which describes them all.
     The models are loaded on first use and kept for later calls.
     """
-    key = (method, min_score, words, fallback)
+    key = (method, min_score, words, fallback, tuple(sorted(options.items())))
     if key not in _DEFAULT:
-        _DEFAULT[key] = TableFinder(method, min_score, words=words, fallback=fallback)
+        _DEFAULT[key] = TableFinder(method, min_score, words=words, fallback=fallback, **options)
     return _DEFAULT[key].find(pdf, pages)

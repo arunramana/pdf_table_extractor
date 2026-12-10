@@ -3,9 +3,11 @@ training fold; scored out of fold on the benchmark tables, 3 fold splits.
 usage: ana_extra.py BENCH.pkl AGREE.pkl"""
 import sys, os, pickle
 from collections import defaultdict
-sys.path[:0] = [r"C:/coding/pdf_table_extractor/out/tatr", r"C:/coding/pdf_table_extractor"]
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[2]   # the repository
+sys.path[:0] = [str(ROOT / "train"), str(ROOT)]
 import numpy as np, lightgbm as lgb
-from ana_select import fam
+from tatr_folds import fam
 from tablefind.tatr_select import cheap_features, pair_features
 
 d = pickle.load(open(sys.argv[1], "rb")); T, P = d["tables"], d["pages"]
@@ -68,5 +70,5 @@ if len(sys.argv) > 3 and sys.argv[3] == "save":
     m = sets["agree>=0.95"]
     Xa = np.vstack([X[lab], EX[m]]); ya = np.concatenate([y[lab], ey[m]])
     lgb.train(prm, lgb.Dataset(Xa, (ya > 0).astype(float), weight=np.abs(ya) + 1e-3), 200).save_model(
-        r"C:/coding/pdf_table_extractor/tablefind/tatr_choose_lgbm.txt")
+        str(ROOT / "tablefind" / "tatr_choose_lgbm.txt"))
     print("saved chooser:", lab.sum(), "benchmark/dev tables +", m.sum(), "extra BRGM tables")

@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
+
+from ._util import onnx_session
 
 LABELS = ("table", "column", "row", "header", "projected_row_header", "spanning")
 THRESH = 0.5          # class score to keep an object (the official structure thresholds)
@@ -29,11 +32,23 @@ MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 STD = np.array([0.229, 0.224, 0.225], np.float32)
 
 _SESSION = None
+_PATH: Optional[Path] = None   # set by use_model (TableFinder(tatr_model=...))
 
 
 def model_path() -> Path:
+    """use_model's path, else $TABLEFIND_TATR, else ~/.cache/tablefind/tatr_structure.onnx."""
+    if _PATH is not None:
+        return _PATH
     p = os.environ.get("TABLEFIND_TATR")
     return Path(p) if p else Path.home() / ".cache" / "tablefind" / "tatr_structure.onnx"
+
+
+def use_model(path) -> None:
+    """Read the Table Transformer from `path` from now on."""
+    global _PATH, _SESSION
+    path = Path(path)
+    if path != _PATH:
+        _PATH, _SESSION = path, None
 
 
 def session():
@@ -41,14 +56,10 @@ def session():
     global _SESSION
     if _SESSION is None:
         try:
-            import onnxruntime as ort
             p = model_path()
             if not p.exists():
                 raise FileNotFoundError(p)
-            o = ort.SessionOptions()
-            o.intra_op_num_threads = int(os.environ.get("TABLEFIND_TATR_THREADS", "1"))
-            o.inter_op_num_threads = 1
-            _SESSION = ort.InferenceSession(str(p), o, providers=["CPUExecutionProvider"])
+            _SESSION = onnx_session(p, int(os.environ.get("TABLEFIND_TATR_THREADS", "1")))
         except Exception:  # noqa: BLE001 - no fallback then
             _SESSION = False
     return _SESSION or None

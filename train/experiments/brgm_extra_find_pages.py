@@ -1,10 +1,12 @@
 """tablefind (text layer only) on every page of the extra BRGM reports: which pages have tables.
-Writes manifest.jsonl rows {dataset, pdf, page, group, ours: [[box, score]]}."""
+Writes DIR/manifest.jsonl rows {dataset, pdf, page, group, ours: [[box, score]]}.
+usage: brgm_extra_find_pages.py DIR   (DIR/pdfs/*.pdf; default out/brgm_extra)"""
 import json, glob, os, sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-sys.path.insert(0, r"C:/coding/pdf_table_extractor")
-D = Path(r"C:/coding/pdf_table_extractor/out/brgm_extra")
+ROOT = Path(__file__).resolve().parents[2]   # the repository
+sys.path.insert(0, str(ROOT))
+D = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "out" / "brgm_extra"
 
 def one(pdf):
     import pypdfium2 as pdfium

@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ._util import onnx_session
 from .nn import components
 
 DPI = 72             # page render for the net (1 pixel = 1 point)
@@ -29,10 +30,10 @@ STRIDE = 4           # output cells are STRIDE x STRIDE pixels
 MULT = 32            # input sides are padded to a multiple of this
 CORE = 0.2           # share of a table's width (height) cut from each side for its core
 MAX_SIDE = 1600      # pages larger than this (pixels at DPI) are drawn smaller
-THR = float(os.environ.get("TABLEFIND_DET_THR", "0.5"))        # inside map cut-off
-CORE_THR = float(os.environ.get("TABLEFIND_DET_CORE", "0.5"))  # core map cut-off
-MIN_CELLS = 12
-TTA = os.environ.get("TABLEFIND_DET_TTA", "1") != "0"       # smallest core blob kept (cells)
+THR = 0.5            # inside map cut-off
+CORE_THR = 0.5       # core map cut-off
+MIN_CELLS = 12       # smallest core blob kept (cells)
+TTA = True           # average the page as it is and turned a quarter turn
 MODEL_PATH = Path(os.environ.get("TABLEFIND_DET_MODEL") or Path(__file__).with_name("table_pixels.onnx"))
 
 
@@ -81,11 +82,7 @@ def decode(p_in: np.ndarray, p_core: np.ndarray, thr: float = THR, core_thr: flo
 
 class PixelDetector:
     def __init__(self, path: str | Path = MODEL_PATH, threads: int = 1):
-        import onnxruntime as ort
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = threads
-        so.inter_op_num_threads = 1
-        self.sess = ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
+        self.sess = onnx_session(path, threads)
         self.inp = self.sess.get_inputs()[0].name
 
     def maps(self, img: np.ndarray) -> np.ndarray:

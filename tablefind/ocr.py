@@ -29,11 +29,14 @@ import ctypes
 import os
 import re
 from dataclasses import dataclass
+from typing import Optional
 
 import numpy as np
 import pypdfium2 as pdfium
 import pypdfium2.raw as pr
 
+from ._util import inside as _inside
+from .geometry import UnionFind
 from .loader import AXIS_TOL, MIN_BLOCK_WORDS, PageData, Word, load_views, visible_box  # noqa: F401
 from .orient import box_to_page, box_to_view, size as turned_size, view_box_to_page
 
@@ -50,6 +53,7 @@ BAND_GAP = 0.5       # ...and the line's rows may break for at most this (points
 BASE_DENSE = 0.5     # rows with this share of a line's densest row lie above the baseline
 ENGINES = ("rapidocr", "tesseract")
 # OCR threads; 0 lets onnxruntime use every core. The benchmark sets 1 per worker.
+# TableFinder(ocr_threads=...) sets it; TABLEFIND_OCR_THREADS is the fallback.
 THREADS = int(os.environ.get("TABLEFIND_OCR_THREADS", "0"))
 TESSERACT_CONFIG = "--psm 11"   # sparse text: finds table cells best
 
@@ -225,6 +229,14 @@ def _rapidocr():
 
 
 _rapidocr_engine = _rapidocr   # the engine itself, even when a cache wraps _rapidocr
+
+
+def set_threads(n: int) -> None:
+    """OCR threads for engines made from now on (0: every core)."""
+    global THREADS
+    if n != THREADS:
+        THREADS = n
+        _ENGINE_CACHE.pop("rapidocr", None)
 
 
 def _split_line(text: str, x0: float, top: float, x1: float, bot: float):
@@ -460,8 +472,8 @@ def read_raster(r: Raster, engine: str = "rapidocr", res=None):
 
 
 # ---------------------------------------------------------- text direction
-# TABLEFIND_TURNS=0 reads every image as it is (no sideways or upside-down text).
-TURNS = os.environ.get("TABLEFIND_TURNS", "1") != "0"
+# False reads every image as it is (no sideways or upside-down text).
+TURNS = True
 # A page (or area) is read turned when at least TURN_LINES of its text lines
 # run up or down (OCR's line boxes TALL times taller than wide) and they are
 # at least twice as many as the lines that run across (TALL times wider than
@@ -557,22 +569,13 @@ def _groups(boxes, gap: float):
     """Boxes that lie within `gap` of each other, joined into groups; returns
     a list of index arrays."""
     n = len(boxes)
-    parent = list(range(n))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
+    uf = UnionFind(n)
     for i in range(n):
         for j in range(i + 1, n):
             a, b = boxes[i], boxes[j]
             if a[0] - gap <= b[2] and b[0] - gap <= a[2] and a[1] - gap <= b[3] and b[1] - gap <= a[3]:
-                parent[find(i)] = find(j)
-    out: dict = {}
-    for i in range(n):
-        out.setdefault(find(i), []).append(i)
-    return [np.array(v) for v in out.values()]
+                uf.union(i, j)
+    return [np.array(v) for v in uf.groups()]
 
 
 def text_turn(img: np.ndarray, res):
@@ -704,11 +707,13 @@ def scan_views(doc: pdfium.PdfDocument, index: int, box=None, dpi: int = DPI,
 
 
 # -------------------------------------------------- scan mode: find, then read
-# TABLEFIND_SCAN=page reads the whole page with OCR (the old scan mode);
-# "detect" (default) finds the tables from pixels first and reads only them.
+# "page" reads the whole page with OCR (the old scan mode); "detect" (default)
+# finds the tables from pixels first and reads only them. TableFinder(scan=...)
+# or read_views(scan=...) choose; TABLEFIND_SCAN is the fallback.
+SCANS = ("detect", "page")
 SCAN = os.environ.get("TABLEFIND_SCAN", "detect")
-DET_PAD = float(os.environ.get("TABLEFIND_DET_PAD", "24"))      # margin round a found table (points)
-DET_PAD_REL = float(os.environ.get("TABLEFIND_DET_PAD_REL", "0.05"))  # ...plus this share of its size
+DET_PAD = 24.0        # margin round a found table (points)
+DET_PAD_REL = 0.05    # ...plus this share of its size
 
 
 def merge_boxes(boxes):
@@ -795,11 +800,6 @@ def picture_boxes(doc: pdfium.PdfDocument, index: int, min_area: float = 0.02):
         if x1 > x0 and bot > top and (x1 - x0) * (bot - top) >= min_area * pw * ph:
             boxes.append((x0, top, x1, bot))
     return boxes
-
-
-def _inside(w: Word, box, pad: float = 1.0) -> bool:
-    cx, cy = (w.x0 + w.x1) / 2, (w.top + w.bottom) / 2
-    return box[0] - pad <= cx <= box[2] + pad and box[1] - pad <= cy <= box[3] + pad
 
 
 def _looks_like_text(r: Raster) -> bool:
@@ -901,7 +901,8 @@ WORDS = ("pdf", "auto", "image", "scan")
 
 
 def read_views(doc: pdfium.PdfDocument, index: int, words: str = "auto",
-               engine: str = "rapidocr", dpi: int = DPI) -> list[PageData]:
+               engine: str = "rapidocr", dpi: int = DPI,
+               scan: Optional[str] = None) -> list[PageData]:
     """Load page `index` (0-based) for table finding: one `PageData` for each
     direction its text runs in (orient.py), the main one first. Most pages
     have one.
@@ -910,7 +911,7 @@ def read_views(doc: pdfium.PdfDocument, index: int, words: str = "auto",
     words="auto"  the text layer, plus OCR of pictures that carry no text;
                   a page with no text layer (a scan) is read as words="scan"
                   does: tables found from pixels, then only they are read
-                  (TABLEFIND_SCAN=page reads the whole page instead);
+                  (scan="page" reads the whole page instead);
     words="image" as "auto"; the caller also rebuilds each table from its
                   rendered area (`table_pages`);
     words="scan"  ignore the text layer and the drawing commands and read
@@ -918,13 +919,16 @@ def read_views(doc: pdfium.PdfDocument, index: int, words: str = "auto",
     """
     if words not in WORDS:
         raise ValueError(f"words must be one of {WORDS}, not {words!r}")
+    scan = scan or SCAN
+    if scan not in SCANS:
+        raise ValueError(f"scan must be one of {SCANS}, not {scan!r}")
     if words == "scan":
-        if SCAN == "detect":
+        if scan == "detect":
             return detect_views(doc, index, dpi, engine)
         return scan_views(doc, index, None, dpi, engine)
     views = load_views(doc, index)
     if words in ("auto", "image"):
-        if SCAN == "detect" and is_scanned(views[0]):
+        if scan == "detect" and is_scanned(views[0]):
             # a scanned page: find its tables from pixels, read only them
             return detect_views(doc, index, dpi, engine)
         areas = needs_image(views[0], doc, index)
