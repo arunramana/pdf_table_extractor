@@ -2,7 +2,7 @@
 
 # tablefind
 
-**Pull tables out of PDFs, close to Docling's accuracy, without PyTorch or a GPU.**
+**Pull tables out of PDFs on one CPU core in ~70 ms a page. MIT licensed, no PyTorch, scored against Docling on public benchmarks.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
@@ -16,8 +16,8 @@ Python lists, HTML or JSON. It reads the PDF's own words and drawn lines, so
 born-digital pages need no rendering at all, and it falls back to OCR for
 scanned pages.
 
-- **Accurate:** with the optional Table Transformer fallback, 0.90 on FinTabNet's financial tables (Docling: 0.80), 0.90 on ICDAR-2013 (Docling: 0.90), 0.90 on BRGM (Docling: 0.92).
-- **Fast:** about 70 ms a page on one CPU core for PDFs with a text layer, over 100 times faster than Docling on the same pages; 0.67 s a page with the fallback on every table, still about 13 times faster.
+- **Accurate:** with the optional Table Transformer fallback, 0.897 on FinTabNet's financial tables (Docling 2.154: 0.796) and 0.896 on ICDAR-2013 (Docling 2.154: 0.895). Docling still leads on BRGM: 0.919 against tablefind's 0.900.
+- **Fast:** about 70 ms a page on one CPU core for PDFs with a text layer, over 100 times faster than Docling 2.154 on the same pages; 0.67 s a page with the fallback on every table, still about 13 times faster.
 - **Light:** four small dependencies (numpy, onnxruntime, LightGBM, pypdfium2) and under 5 MB of models.
 - **Handles the awkward cases:** scans, pictures of tables, sideways and upside-down pages.
 - **MIT licensed,** so you can use it at work.
@@ -67,17 +67,21 @@ tablefind scan.pdf --words scan            # read every page from pixels (OCR)
 
 Content score (GriTS-Con, 0 to 1, higher is better) on the public benchmark
 from [this November 2025 paper](https://arxiv.org/abs/2511.16134), with
-answer-key pages used for tuning left out. Docling was run on the same pages
-and scored with the same code:
+answer-key pages used for tuning left out. Docling 2.154 was run on the same pages
+and scored with the same code, measured 27-30 Nov 2026 (Docling 2.157, released 8 Dec 2026,
+still uses the same TableFormer V1 table model by default):
 
-| Dataset | Tables | tablefind | tablefind + fallback on all tables | Docling 2.154 | Docling in the paper |
+| Dataset | Tables | tablefind | tablefind + fallback on all tables | Docling 2.154 | Docling in the paper (older version) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Table-BRGM | 307 | 0.857 | 0.900 | **0.919** | 0.80 |
 | ICDAR-2013 | 141 | 0.854 | **0.896** | 0.895 | 0.90 |
 | FinTabNet | 746 | 0.886 | **0.897** | 0.796 | – |
 
+BRGM is the one set where Docling is still ahead (0.919 against 0.900 with the fallback). On
+ICDAR-2013 the two are level, and on FinTabNet tablefind leads.
+
 Median time per page on one CPU thread: tablefind 0.07 s, with the fallback on all tables
-0.67 s, Docling 8.6 s. Fallback scores are out of fold (mean of 3 fold splits), since its
+0.67 s, Docling 2.154 8.6 s. Fallback scores are out of fold (mean of 3 fold splits), since its
 small models were trained on benchmark tables.
 Method, all scores, speed, install size and how to rerun everything:
 [BENCHMARKS.md](BENCHMARKS.md). Write-ups of each change, including what was
