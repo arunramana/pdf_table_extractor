@@ -6,6 +6,8 @@ rerun with the commands at the end.
 
 Measured 27-30 Nov 2026 on one Windows 11 laptop (Intel Core i7-13620H, 16 GB RAM, CPU only),
 `tablefind` at main f90a59a, Docling 2.154.0 (docling-ibm-models 4.0.5) with CPU-only PyTorch.
+Docling 2.157.0 (8 Dec 2026) still uses the same TableFormer V1 table model by default, so these
+Docling numbers stand for current default Docling.
 
 ## Summary
 
@@ -13,7 +15,7 @@ Measured 27-30 Nov 2026 on one Windows 11 laptop (Intel Core i7-13620H, 16 GB RA
 optional Table Transformer fallback (see [Modes](#modes)) adds Microsoft's TATR v1.1 on CPU
 and keeps whichever grid a small model expects to score better.
 
-| | tablefind, plain | tablefind, fallback on all tables | Docling (today) | Docling (paper) |
+| | tablefind, plain | tablefind, fallback on all tables | Docling 2.154 | Docling (paper, older version) |
 |---|---:|---:|---:|---:|
 | Table-BRGM, content score | 0.857 | 0.900 | **0.919** | 0.80 |
 | ICDAR-2013, content score | 0.854 | **0.896** | 0.895 | 0.90 |
@@ -23,14 +25,15 @@ and keeps whichever grid a small model expects to score better.
 | Install size (fresh virtual environment) | **0.3 GB** | 0.3 GB + 116 MB model | 1.5 GB + models | – |
 
 * **Accuracy:** with the fallback on all tables, `tablefind` is level with Docling on
-  ICDAR-2013, 0.10 ahead on FinTabNet's financial tables, and 0.019 behind on BRGM.
+  ICDAR-2013 and 0.10 ahead on FinTabNet's financial tables. BRGM is where Docling still leads:
+  0.919 against 0.900, 0.019 ahead.
 * **Speed:** on the same 100 pages, `tablefind` on one thread is about 13 times faster than
   Docling on one thread with the fallback on all tables, and about 120 times faster without it.
 * **Size:** no PyTorch and no GPU at run time. The plain models ship in the package (under
   5 MB); the Table Transformer is a separate 116 MB ONNX file.
 
 The paper's Docling column is what the benchmark paper reported (an older Docling). Docling has
-improved since: on the same pages and scoring code, today's Docling scores 0.12 higher on BRGM.
+improved since: on the same pages and scoring code, Docling 2.154 scores 0.12 higher on BRGM.
 
 ## What is measured
 
@@ -101,7 +104,7 @@ table finder as before. Details: [results/transformer_fallback_2026-11-28.md](re
 
 GriTS-Con, benchmark pages:
 
-| Dataset | tablefind, plain | tablefind, fallback on all | Docling | PyMuPDF | Camelot (lattice) | pdfplumber |
+| Dataset | tablefind, plain | tablefind, fallback on all | Docling 2.154 | PyMuPDF | Camelot (lattice) | pdfplumber |
 |---|---:|---:|---:|---:|---:|---:|
 | Table-BRGM | 0.857 | 0.900 | **0.919** | 0.670 | 0.720 | 0.672 |
 | ICDAR-2013 | 0.854 | **0.896** | 0.895 | 0.542 | 0.626 | 0.497 |
@@ -149,8 +152,8 @@ one page (`TableFinder.find(pdf, [page])`; Docling's `convert(pdf, page_range=(p
 | tablefind, plain, 1 thread | **71 ms** | **137 ms** |
 | tablefind, fallback on unsure tables, 1 thread | 147 ms | |
 | tablefind, fallback on all tables, 1 thread | 670 ms | |
-| Docling, 1 thread | 8,555 ms | 11,804 ms |
-| Docling, 16 threads | 3,338 ms | 4,672 ms |
+| Docling 2.154, 1 thread | 8,555 ms | 11,804 ms |
+| Docling 2.154, 16 threads | 3,338 ms | 4,672 ms |
 
 The fallback rows were measured back to back with the plain mode on the same 100 pages, on
 the same laptop (29 Nov); its mean was not recorded in that run. The Table Transformer takes
@@ -167,7 +170,7 @@ PyTorch for Docling):
 | | Size | Packages |
 |---|---:|---:|
 | tablefind | 291 MB | 13 |
-| Docling | 1,488 MB | 111 |
+| Docling 2.154 | 1,488 MB | 111 |
 
 An empty environment is 14 MB. Of `tablefind`'s size, 135 MB is SciPy, which LightGBM needs.
 Docling also downloads its models on first use.
