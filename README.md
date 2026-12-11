@@ -22,6 +22,11 @@ scanned pages.
 - **Handles the awkward cases:** scans, pictures of tables, sideways and upside-down pages.
 - **MIT licensed,** so you can use it at work.
 
+<p align="center">
+  <img src="docs/charts/1_speed.png" width="49%" alt="tablefind reads 845 pages a minute on one CPU core against Docling's 7, and 1,111 against OCRia-nano's 280">
+  <img src="docs/charts/2_accuracy.png" width="49%" alt="Average table accuracy over three benchmarks: tablefind 0.898, Docling 0.870, OCRia-nano 0.848">
+</p>
+
 ## Quick start
 
 ```bash
@@ -79,6 +84,13 @@ still uses the same TableFormer V1 table model by default):
 
 BRGM is the one set where Docling is still ahead (0.919 against 0.900 with the fallback). On
 ICDAR-2013 the two are level, and on FinTabNet tablefind leads.
+
+<p align="center">
+  <img src="docs/charts/3_accuracy_by_benchmark.png" width="49%" alt="Accuracy by benchmark: FinTabNet tablefind 0.90, Docling 0.80, OCRia-nano 0.82; ICDAR-2013 0.90, 0.90, 0.90; BRGM 0.90, 0.92, 0.82">
+  <img src="docs/charts/4_vs_python_tools.png" width="49%" alt="Average accuracy: tablefind 0.87, PyMuPDF 0.59, Camelot 0.45, pdfplumber 0.39">
+</p>
+
+<sub>Accuracy charts: tablefind with the fallback on all tables (charts 2 and 3) and plain mode (chart 4). Speed: plain mode, each pair timed on one machine.</sub>
 
 Median time per page on one CPU thread: tablefind 0.07 s, with the fallback on all tables
 0.67 s, Docling 2.154 8.6 s. Fallback scores are out of fold (mean of 3 fold splits), since its
