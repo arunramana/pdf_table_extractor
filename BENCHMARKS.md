@@ -32,6 +32,10 @@ and keeps whichever grid a small model expects to score better.
 * **Size:** no PyTorch and no GPU at run time. The plain models ship in the package (under
   5 MB); the Table Transformer is a separate 116 MB ONNX file.
 
+OCRia-nano-1.5 (LlamaIndex, 10 Dec 2026), a small CPU parser, was measured on the same pages
+on another machine. It leads on ICDAR-2013 and trails on BRGM and FinTabNet. See
+[Compared with OCRia-nano](#compared-with-ocria-nano).
+
 The paper's Docling column is what the benchmark paper reported (an older Docling). Docling has
 improved since: on the same pages and scoring code, Docling 2.154 scores 0.12 higher on BRGM.
 
@@ -162,6 +166,28 @@ about 0.8 s per table it runs on.
 Because `tablefind` uses one core per page, processing many files in parallel scales with the
 number of cores.
 
+## Compared with OCRia-nano
+
+[OCRia-nano-1.5](https://huggingface.co/llamaindex/OCRia-nano) (LlamaIndex, 32M parameters,
+ONNX on CPU) runs inside LiteParse and also writes tables. It was run with LiteParse 2.23.3's
+default settings on the same 948 pages, with the same scorer, and `tablefind` plain was rerun
+next to it. Both ran on a Linux cloud machine (Intel Xeon @ 2.1 GHz), one core each, on 11 Dec
+2026. Details: [results/ocria_nano_2026-12-11.md](results/ocria_nano_2026-12-11.md).
+
+| | tablefind, plain | tablefind, fallback on all¹ | OCRia-nano-1.5 | Docling 2.154¹ |
+|---|---:|---:|---:|---:|
+| Table-BRGM, content score | 0.865 | 0.900 | 0.825 | **0.919** |
+| ICDAR-2013, content score | 0.858 | 0.896 | **0.903** | 0.895 |
+| FinTabNet, content score | 0.886 | **0.897** | 0.816 | 0.796 |
+| Time per page, one core (median, same machine) | **54 ms** | | 214 ms | |
+
+¹ From the tables above (the laptop).
+
+OCRia-nano reads grouped headers well, which puts it ahead on ICDAR-2013. On BRGM and FinTabNet
+it misses more tables (Raw 0.93 and 0.91, against 0.99 and 0.95) and sometimes merges two number
+columns into one cell. Its weights are under a licence that is free for research and for
+organisations under US$2M revenue, and not for products that compete with LlamaParse.
+
 ## Install size
 
 A fresh virtual environment on Windows, Python 3.12, `pip install` of each tool (CPU-only
@@ -257,6 +283,15 @@ Speed (`--threads 16` for the all-threads row; run nothing else at the same time
 ```bash
 .venv-docling/Scripts/python bench/run_docling_structure.py data/manifest_struct.jsonl \
     --out results/docling_speed --exclude-groups data/dev_groups.json --limit 100 --threads 1
+```
+
+OCRia-nano (LiteParse; pin to one core for the speed figure, `start /affinity 1` on Windows):
+
+```bash
+pip install liteparse && lit models pull ocria-nano
+taskset -c 0 env OMP_NUM_THREADS=1 python bench/run_ocria_structure.py data/manifest_struct.jsonl \
+    --out results/ocria --exclude-groups data/dev_groups.json
+python bench/run_structure.py score results/ocria --dev-groups data/dev_groups.json
 ```
 
 The fallback modes: run the extract step with `TABLEFIND_FALLBACK=1` or `TABLEFIND_FALLBACK=all`
